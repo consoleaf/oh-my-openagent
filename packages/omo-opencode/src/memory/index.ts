@@ -63,6 +63,11 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     if (text === undefined) return
     event.system.push({ type: "text", text })
   })
+  const compactionHook = await ctx.session.hook("compaction", async (event) => {
+    const instance = await projection
+    if (instance === undefined) return
+    await instance.repin(event.sessionID)
+  })
   const tool = registerMemoryTool(
     { tool: ctx.tool, session: ctx.session },
     { identity, bindings, identityPaths: identity.paths, engine },
@@ -77,6 +82,7 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     dispose() {
       void promptHook.dispose()
       void contextHook.dispose()
+      void compactionHook.dispose()
       void tool.then((registration) => registration.dispose()).catch(() => {})
     },
   }

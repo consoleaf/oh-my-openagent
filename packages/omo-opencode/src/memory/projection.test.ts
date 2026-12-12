@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -137,6 +137,33 @@ describe("MemoryProjection", () => {
     expect(text).toContain("# reborn")
     const pin = readPin(pinsDirectory, "ses_five")
     expect(pin.revision).toBe(await repo.head())
+  })
+
+  test("compaction re-pin takes the freshest memory without a drift notice", async () => {
+    const { session, projection, pinsDirectory } = await createProjection()
+    const pinned = await projection.systemTextForSession("ses_seven")
+    expect(pinned).toBeDefined()
+
+    await commitForeignPersonaEdit(session, EDITED_PERSONA)
+    const newHead = await session.repo.head()
+    await projection.repin("ses_seven")
+
+    const text = await projection.systemTextForSession("ses_seven")
+    expect(text).toBeDefined()
+    expect(text).toContain("# replaced persona")
+    expect(text).not.toContain("<memory_notice>")
+    const pin = readPin(pinsDirectory, "ses_seven")
+    expect(pin.revision).toBe(newHead)
+    expect(pin.noticedThrough).toBe(newHead)
+  })
+
+  test("repin ignores sessions that never took a pin", async () => {
+    const { session, projection, pinsDirectory } = await createProjection()
+
+    await projection.repin("ses_never_pinned")
+
+    expect(existsSync(join(pinsDirectory, "ses_never_pinned.json"))).toBe(false)
+    expect(await session.repo.status()).toBe("")
   })
 
   test("fail-open on a repo that cannot be read", async () => {

@@ -91,6 +91,26 @@ export class MemoryProjection {
     }
   }
 
+  /**
+   * Compaction re-pin: after a compaction rebuilds the context, the session takes the freshest memory instead of
+   * the bytes it started with. Senpi detects compaction from branch entries (`compactionId` in the pin record);
+   * OpenCode V2 exposes a compaction hook, so the trigger is host-native and the record keeps no marker. The pin
+   * file is the durable "this session uses memory" marker: the compaction may fire in a process that never saw
+   * this session's prompts, so the in-memory binding registry cannot gate here.
+   */
+  async repin(sessionId: string): Promise<void> {
+    try {
+      const existing = this.loadPin(sessionId)
+      if (existing === undefined) return
+      const head = await this.repo.head()
+      // Unchanged head keeps the original pinnedAtMs so the bytes stay byte-identical (an `expires` flip mid-session must not ride on a compaction).
+      if (head === null || head === existing.revision) return
+      this.savePin({ ...existing, revision: head, noticedThrough: head, pinnedAtMs: Date.now() })
+    } catch {
+      // Fail-open: a failed re-pin keeps the session on its previously pinned bytes.
+    }
+  }
+
   private async pinFor(sessionId: string): Promise<V2ProjectionPinRecord> {
     const existing = this.loadPin(sessionId)
     if (existing !== undefined) return existing
