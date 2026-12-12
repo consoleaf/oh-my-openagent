@@ -56,6 +56,10 @@ const RAW_PROMPT_ALLOWLIST = new Map<string, string>([
     path.join(WORKSPACE_ROOT, "packages", "omo-senpi", "src", "extension", "hand-browser-placement.test-fixture.ts"),
     "child-process test fixture run only by hand-browser-placement.test.ts; prompts an engine Agent wired to an in-process hand and never reaches an OpenCode session, so the main-session injection invariant does not apply",
   ],
+  [
+    path.join(SOURCE_ROOT, "v2", "orchestration.ts"),
+    "OpenCode V2 plugin runtime dispatches child-session prompts through the V2 client; the V1 prompt-async gate does not exist in the V2 host, so the main-session injection invariant does not apply",
+  ],
 ])
 
 async function listSourceFiles(directory: string): Promise<string[]> {

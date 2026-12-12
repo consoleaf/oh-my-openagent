@@ -49,9 +49,11 @@ describe("dist bundle prompt content", () => {
 
     const fixtureRoot = await mkdtemp(join(tmpdir(), "omo-dist-prompt-"))
     const homeDirectory = join(fixtureRoot, "home")
+    const tmpDirectory = join(fixtureRoot, "tmp")
     const projectDirectory = join(fixtureRoot, "project")
     await Promise.all([
       Bun.write(join(homeDirectory, ".keep"), ""),
+      Bun.write(join(tmpDirectory, ".keep"), ""),
       Bun.write(join(projectDirectory, ".keep"), ""),
       Bun.write(
         join(projectDirectory, ".omo", "omo.jsonc"),
@@ -77,6 +79,7 @@ describe("dist bundle prompt content", () => {
         env: {
           ...Bun.env,
           HOME: homeDirectory,
+          TMPDIR: tmpDirectory,
           XDG_CONFIG_HOME: join(homeDirectory, ".config"),
         },
         stdout: "pipe",

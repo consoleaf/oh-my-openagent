@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 import { registerAgents } from "./agents"
+import { registerMemory } from "../memory"
 import { registerMcp } from "./mcp"
 import { registerOrchestration } from "./orchestration"
 import { registerSkills } from "./skills"
@@ -34,11 +35,30 @@ const bootstrapRpc = {
 export const omoV2Plugin = Plugin.define({
   id: "oh-my-openagent",
   async setup(ctx) {
-    await ctx.rpc.register(bootstrapRpc, {
-      status: async () => ({ ok: true, stage: "bootstrap" }),
-    })
+    // The bootstrap RPC is diagnostic-only: a host without the rpc domain
+    // (or one that rejects the registration) still gets the rest of the plugin.
+    if (ctx.rpc === undefined) {
+      console.error("[OMC] v2 host context has no rpc domain; omo status RPC stays unregistered")
+    } else {
+      await ctx.rpc
+        .register(bootstrapRpc, {
+          status: async () => ({ ok: true, stage: "bootstrap" }),
+        })
+        .catch((error: unknown) => {
+          console.error("[OMC] v2 bootstrap rpc registration failed:", error)
+        })
+    }
 
     const cleanups: Array<() => Promise<void>> = []
+
+    try {
+      const memory = await registerMemory(ctx)
+      if (memory !== undefined) {
+        cleanups.push(async () => memory.dispose())
+      }
+    } catch (error) {
+      console.error("[OMC] v2 registerMemory failed:", error)
+    }
 
     const disposeTools = await registerToolsAndHooks(ctx)
     cleanups.push(disposeTools)

@@ -370,6 +370,7 @@
         "@oh-my-opencode/device-service-core": "workspace:*",
         "@oh-my-opencode/hashline-core": "workspace:*",
         "@oh-my-opencode/mcp-client-core": "workspace:*",
+        "@oh-my-opencode/memory-core": "workspace:*",
         "@oh-my-opencode/model-core": "workspace:*",
         "@oh-my-opencode/omo-codex": "workspace:*",
         "@oh-my-opencode/omo-config-core": "workspace:*",
