@@ -3,6 +3,7 @@ import { Plugin } from "@opencode/plugin"
 import { MemoryBindingRegistry } from "./binding"
 import { resolveMemoryPluginOptions, type MemoryPluginOptions } from "./config"
 import { resolveV2MemoryIdentity } from "./identity"
+import { MemoryProjection, projectionPinsDirectory } from "./projection"
 import { prepareV2MemoryEngineSession, type MemoryEngineSession } from "./store"
 
 type PluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
@@ -12,6 +13,7 @@ export interface MemoryPluginState {
   readonly identity: MemoryIdentity
   readonly bindings: MemoryBindingRegistry
   readonly engine: Promise<MemoryEngineSession>
+  readonly projection: Promise<MemoryProjection | undefined>
   dispose(): void
 }
 
@@ -41,13 +43,33 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
   const promptHook = await ctx.session.hook("prompt", (event) => {
     bindings.bind(event.sessionID)
   })
+  const projection = engine
+    .then(
+      (session) =>
+        new MemoryProjection({
+          repo: session.repo,
+          agentId: identity.id,
+          pinsDirectory: projectionPinsDirectory(identity.paths.runtime),
+        }),
+    )
+    .catch(() => undefined)
+  const contextHook = await ctx.session.hook("context", async (event) => {
+    if (bindings.get(event.sessionID) === undefined) return
+    const instance = await projection
+    if (instance === undefined) return
+    const text = await instance.systemTextForSession(event.sessionID)
+    if (text === undefined) return
+    event.system.push({ type: "text", text })
+  })
   const state: MemoryPluginState = {
     options,
     identity,
     bindings,
     engine,
+    projection,
     dispose() {
       void promptHook.dispose()
+      void contextHook.dispose()
     },
   }
   console.info(`[OMC] memory: identity ${identity.id} at ${identity.paths.root}`)
