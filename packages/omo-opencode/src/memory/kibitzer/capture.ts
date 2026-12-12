@@ -56,6 +56,16 @@ export interface MemoryEventCaptureOptions {
   readonly runtimeDirectory: string
   /** Only sessions bound to a memory identity get a stream; the binding owns the gate. */
   readonly isMemorySession: (sessionID: string) => boolean
+  /**
+   * Post-record observer (fail-open): the recall wiring subscribes here to collect candidates
+   * after every prompt and tool_call, exactly the two hooks the senpi composition collects on.
+   */
+  readonly onEvent?: (
+    sessionID: string,
+    event: KibitzerEvent,
+    branch: readonly unknown[],
+    stream: KibitzerEventStream,
+  ) => void | Promise<void>
   readonly debugEvents?: boolean
   readonly logger?: KibitzerEventLogger
 }
@@ -98,6 +108,16 @@ export async function createMemoryEventCapture(
     const branch = await host.session.context({ sessionID }).catch(() => [] as readonly unknown[])
     record(active, branch)
     tap(sessionID, active)
+    if (options.onEvent !== undefined) {
+      const event = active.peek().events.at(-1)
+      if (event !== undefined) {
+        try {
+          await options.onEvent(sessionID, event, branch, active)
+        } catch {
+          // Read-only advice: a failing observer never breaks capture or the host turn.
+        }
+      }
+    }
   }
 
   function tap(sessionID: string, stream: KibitzerEventStream): void {

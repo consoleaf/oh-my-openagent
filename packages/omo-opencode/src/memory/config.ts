@@ -1,3 +1,5 @@
+import type { V2RecallOptions } from "./recall"
+
 /**
  * Memory plugin options for the OpenCode V2 plugin.
  *
@@ -22,6 +24,8 @@ export interface MemoryPluginOptions {
   readonly memoryDir?: string
   /** Writer-lock wait timeout in milliseconds. */
   readonly lockWaitTimeoutMs: number
+  /** Recall collection options (`memory.recall` in the V1/omo config). */
+  readonly recall?: V2RecallOptions
 }
 
 export const DEFAULT_MEMORY_LOCK_WAIT_TIMEOUT_MS = 5_000
@@ -36,8 +40,23 @@ export function resolveMemoryPluginOptions(raw: unknown): MemoryPluginOptions {
   return {
     enabled,
     ...(typeof source.agentId === "string" && source.agentId.trim() !== "" ? { agentId: source.agentId.trim() } : {}),
-    ...(typeof source.memoryDir === "string" && source.memoryDir.trim() !== "" ? { memoryDir: source.memoryDir } : {}),
+    ...(typeof source.memoryDir === "string" && source.memoryDir.trim() !== "" ? { memoryDir: source.memoryDir.trim() } : {}),
     lockWaitTimeoutMs,
+    ...(source.recall === undefined ? {} : { recall: resolveNestedRecallOptions(source.recall) }),
+  }
+}
+
+/** Validates the nested `memory.recall` record the same way the flat options are validated. */
+function resolveNestedRecallOptions(raw: unknown): V2RecallOptions {
+  const source = isRecord(raw) ? raw : {}
+  const enabled = source.enabled === undefined ? undefined : source.enabled === true
+  const maxItems =
+    typeof source.maxItems === "number" && Number.isFinite(source.maxItems) && source.maxItems > 0
+      ? Math.trunc(source.maxItems)
+      : undefined
+  return {
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(maxItems === undefined ? {} : { maxItems }),
   }
 }
 
