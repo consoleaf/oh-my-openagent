@@ -4,6 +4,7 @@ import { MemoryBindingRegistry } from "./binding"
 import { resolveMemoryPluginOptions, type MemoryPluginOptions } from "./config"
 import { resolveV2MemoryIdentity } from "./identity"
 import { MemoryProjection, projectionPinsDirectory } from "./projection"
+import { registerMemoryTool, type Registration } from "./tool"
 import { prepareV2MemoryEngineSession, type MemoryEngineSession } from "./store"
 
 type PluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
@@ -14,6 +15,7 @@ export interface MemoryPluginState {
   readonly bindings: MemoryBindingRegistry
   readonly engine: Promise<MemoryEngineSession>
   readonly projection: Promise<MemoryProjection | undefined>
+  readonly tool: Promise<Registration>
   dispose(): void
 }
 
@@ -61,15 +63,21 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     if (text === undefined) return
     event.system.push({ type: "text", text })
   })
+  const tool = registerMemoryTool(
+    { tool: ctx.tool, session: ctx.session },
+    { identity, bindings, identityPaths: identity.paths, engine },
+  )
   const state: MemoryPluginState = {
     options,
     identity,
     bindings,
     engine,
     projection,
+    tool,
     dispose() {
       void promptHook.dispose()
       void contextHook.dispose()
+      void tool.then((registration) => registration.dispose()).catch(() => {})
     },
   }
   console.info(`[OMC] memory: identity ${identity.id} at ${identity.paths.root}`)
