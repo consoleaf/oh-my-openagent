@@ -2,6 +2,7 @@ import type { MemoryIdentity } from "@oh-my-opencode/memory-core"
 import { Plugin } from "@opencode/plugin"
 import { MemoryBindingRegistry } from "./binding"
 import { resolveMemoryPluginOptions, type MemoryPluginOptions } from "./config"
+import { createMemoryEventCapture, type MemoryEventCapture } from "./kibitzer/capture"
 import { resolveV2MemoryIdentity } from "./identity"
 import { MemoryProjection, projectionPinsDirectory } from "./projection"
 import { registerMemoryTool, type Registration } from "./tool"
@@ -16,6 +17,7 @@ export interface MemoryPluginState {
   readonly engine: Promise<MemoryEngineSession>
   readonly projection: Promise<MemoryProjection | undefined>
   readonly tool: Promise<Registration>
+  readonly capture: Promise<MemoryEventCapture>
   dispose(): void
 }
 
@@ -72,6 +74,14 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     { tool: ctx.tool, session: ctx.session },
     { identity, bindings, identityPaths: identity.paths, engine },
   )
+  const capture = createMemoryEventCapture(
+    { session: ctx.session, tool: ctx.tool },
+    {
+      runtimeDirectory: identity.paths.runtime,
+      isMemorySession: (sessionID) => bindings.get(sessionID) !== undefined,
+      debugEvents: process.env["OMO_MEMORY_DEBUG_EVENTS"] === "1",
+    },
+  )
   const state: MemoryPluginState = {
     options,
     identity,
@@ -79,11 +89,13 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     engine,
     projection,
     tool,
+    capture,
     dispose() {
       void promptHook.dispose()
       void contextHook.dispose()
       void compactionHook.dispose()
       void tool.then((registration) => registration.dispose()).catch(() => {})
+      void capture.then((instance) => instance.dispose()).catch(() => {})
     },
   }
   console.info(`[OMC] memory: identity ${identity.id} at ${identity.paths.root}`)
