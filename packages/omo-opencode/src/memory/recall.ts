@@ -49,12 +49,25 @@ const CHILD_SENTINELS = ["SENPI_MEMORY_REFLECTION", "SENPI_MEMORY_FACTS"] as con
 
 export interface V2RecallSessionTexts {
   readonly sessionId: string
-  /** USER-role texts, oldest first, as the planner expects. */
+  /** USER-role texts, newest first (the planner ranks by firstTextIndex; index 0 wins). */
   readonly userTexts: readonly string[]
   /** Tool-argument texts, newest first (the planner's 8-slot tool window). */
   readonly toolTexts: readonly string[]
   /** The raw branch entries for the transcript-mention scan. */
   readonly entries: readonly unknown[]
+}
+
+/**
+ * Newest-first user-text window the planner sees; mirrors the senpi RECALL_TEXT_WINDOW (6).
+ * The planner ranks terms by firstTextIndex and index 0 wins, so an oldest-first list lets
+ * stale turn-one words crowd out the newest turn's terms entirely.
+ */
+export const RECALL_TEXT_WINDOW = 6
+
+export function plannerUserTexts(branchUserTexts: readonly string[], promptBody?: string): string[] {
+  const newestFirst = [...branchUserTexts].reverse()
+  if (promptBody !== undefined && promptBody.trim().length > 0) newestFirst.unshift(promptBody)
+  return newestFirst.filter((text) => text.trim().length > 0).slice(0, RECALL_TEXT_WINDOW)
 }
 
 export interface V2RecallCollectDeps {
@@ -91,6 +104,8 @@ export interface V2RecallCollector {
   collect(trigger: V2RecallTrigger, texts: V2RecallSessionTexts): Promise<V2RecallOutcome | undefined>
   /** Paths already handed to this sidecar lifetime (the wake gate's `offered` input). */
   offeredFor(sessionId: string): ReadonlySet<string>
+  /** A wake failed without delivering: the candidate returns to the offered pool for a later wake. */
+  unoffer(sessionId: string, path: string): void
   /** The accepted-nudge cooldown, charged by the delivery half when a wake actually delivered. */
   readonly cooldown: AcceptedNudgeCooldown
   dispose(): void
@@ -169,9 +184,14 @@ export function createV2RecallCollector(deps: V2RecallCollectDeps): V2RecallColl
     return mutableOfferedFor(sessionId)
   }
 
+  function unoffer(sessionId: string, path: string): void {
+    offeredBySession.get(sessionId)?.delete(path)
+  }
+
   return {
     collect,
     offeredFor,
+    unoffer,
     cooldown,
     dispose() {
       offeredBySession.clear()

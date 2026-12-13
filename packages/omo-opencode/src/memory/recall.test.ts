@@ -5,7 +5,8 @@ import { join } from "node:path"
 
 import { prepareV2MemoryEngineSession } from "./store"
 import { resolveV2MemoryIdentity } from "./identity"
-import { createV2RecallCollector, resolveV2RecallOptions } from "./recall"
+import { createV2RecallCollector, plannerUserTexts, RECALL_TEXT_WINDOW, resolveV2RecallOptions } from "./recall"
+import { planRecallQueries } from "@oh-my-opencode/memory-core"
 import { createTranscriptMentionIndex } from "./recall-mentions"
 
 let scratch: string | undefined
@@ -155,5 +156,27 @@ describe("V2 transcript mention index", () => {
       documents: [{ path: "notes/a.md" }],
     })
     expect(excluded.size).toBe(0)
+  })
+})
+
+describe("planner user-text window", () => {
+  test("the newest turn's terms reach the planner even when an older turn owns rarer words", () => {
+    // Regression: the prompt-admission body must be the newest text (index 0), or the
+    // planner's firstTextIndex ranking lets turn-one words take every query slot.
+    const texts = plannerUserTexts(
+      ["Do not use any tools. Reply with exactly: OK"],
+      "Do not use any tools. In one short line: when does the night ferry to the mainland depart?",
+    )
+    const queries = planRecallQueries(texts)
+    expect(queries).toContain("mainland")
+  })
+
+  test("the window is newest-first, capped, and skips empty texts", () => {
+    expect(plannerUserTexts(["one", "two", "three"], "fresh")).toEqual(["fresh", "three", "two", "one"])
+    expect(plannerUserTexts([], "")).toEqual([])
+    expect(plannerUserTexts(["", "old", "new"])).toEqual(["new", "old"])
+    const many = plannerUserTexts(["a", "b", "c", "d", "e", "f", "g"], "newest")
+    expect(many).toHaveLength(RECALL_TEXT_WINDOW)
+    expect(many[0]).toBe("newest")
   })
 })

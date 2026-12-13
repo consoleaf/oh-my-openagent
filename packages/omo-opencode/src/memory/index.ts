@@ -1,14 +1,33 @@
 import { appendFileSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 
-import type { MemoryIdentity } from "@oh-my-opencode/memory-core"
+import {
+  PendingNudges,
+  RecallCorpusCache,
+  RecallLedger,
+  type MemoryIdentity,
+} from "@oh-my-opencode/memory-core"
 import { Plugin } from "@opencode/plugin"
 import { MemoryBindingRegistry } from "./binding"
 import { resolveMemoryPluginOptions, type MemoryPluginOptions } from "./config"
 import { createMemoryEventCapture, sanitizedSessionId, type MemoryEventCapture } from "./kibitzer/capture"
+import { type KibitzerEventStream } from "./kibitzer/events"
+import {
+  createV2KibitzerLifecycle,
+  type V2KibitzerLifecycle,
+  type V2KibitzerSessionApi,
+} from "./kibitzer/sidecar"
+import {
+  KIBITZER_RECALL_AGENT_ID,
+  registerV2KibitzerAgent,
+  type V2KibitzerAgentHost,
+  type V2KibitzerRegistration,
+} from "./kibitzer/sidecar-agent"
+import { createKibitzerSidecarTools } from "./kibitzer/tools"
+import { type KibitzerBranchMessageLike } from "./kibitzer/tools/session-read"
 import { resolveV2MemoryIdentity } from "./identity"
 import { MemoryProjection, projectionPinsDirectory } from "./projection"
-import { createV2RecallCollector, resolveV2RecallOptions, type V2RecallCollector } from "./recall"
+import { createV2RecallCollector, plannerUserTexts, resolveV2RecallOptions, type V2RecallCollector } from "./recall"
 import { registerMemoryTool, type Registration } from "./tool"
 import { prepareV2MemoryEngineSession, type MemoryEngineSession } from "./store"
 
@@ -23,6 +42,8 @@ export interface MemoryPluginState {
   readonly tool: Promise<Registration>
   readonly capture: Promise<MemoryEventCapture>
   readonly recall: Promise<V2RecallCollector | undefined>
+  readonly sidecar: Promise<V2KibitzerLifecycle | undefined>
+  readonly kibitzer: Promise<V2KibitzerRegistration | undefined>
   dispose(): void
 }
 
@@ -46,10 +67,22 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     ...(options.memoryDir === undefined ? {} : { memoryDir: options.memoryDir }),
   })
   const bindings = new MemoryBindingRegistry(identity)
+  // The recall runtime tree: memory-core writes pending nudges and wake records with atomic
+  // tmp+rename, which requires the directories to exist (senpi's recall wiring creates these on
+  // the senpi side; the V2 plugin owns them here).
+  for (const directory of ["recall", "recall/ledger", "recall/pending", "recall/sidecars", "recall/debug"]) {
+    mkdirSync(join(identity.paths.runtime, directory), { recursive: true })
+  }
   const engine = prepareV2MemoryEngineSession(identity.id, identity.paths, {
     lockWaitTimeoutMs: options.lockWaitTimeoutMs,
   })
+  // The sidecar lifecycle ref is declared before the hooks so the prompt hook can keep
+  // kibitzer CHILD sessions out of the binding pipeline: children must never grow their own
+  // capture→collect→wake chains (a child envelope prompt would otherwise look like a user
+  // turn) and must never receive the memory projection.
+  let kibitzerLifecycle: V2KibitzerLifecycle | undefined
   const promptHook = await ctx.session.hook("prompt", (event) => {
+    if (kibitzerLifecycle?.isChildSession(event.sessionID) === true) return
     bindings.bind(event.sessionID)
   })
   const projection = engine
@@ -81,8 +114,8 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
   )
   // Recall collection rides on the event capture: the senpi composition collects after every
   // prompt and tool_call hook, never after a tool_result. The in-flight guard keeps one
-  // collection per session at a time; a wake decision only records offered paths for now —
-  // the sidecar child session that consumes the candidates arrives with phase 4c.
+  // collection per session at a time; a wake decision hands its candidates to the kibitzer
+  // sidecar lifecycle below.
   const recall = engine
     .then((session) =>
       createV2RecallCollector({
@@ -92,6 +125,57 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
       }),
     )
     .catch(() => undefined)
+  // The sidecar lifecycle needs the collector (it owns the offered-pool seam: offeredFor to
+  // build each wake runtime, unoffer to return undelivered candidates after a failed wake) and
+  // the engine. The lifecycle ref (declared above the hooks) lets the five tool closures and
+  // the prompt guard resolve it synchronously after registration settled.
+  const sidecar = Promise.all([engine, recall])
+    .then(([session, collector]) => {
+      if (collector === undefined) return undefined
+      const lifecycle = createV2KibitzerLifecycle({
+        // Structural cast: the plugin session domain satisfies this subset at runtime; the
+        // phase-4c smoke drives every member (create, prompt, wait, context, remove, interrupt).
+        session: ctx.session as unknown as V2KibitzerSessionApi,
+        sessionDirectory: ctx.location.directory,
+        deliveries: {
+          ledger: new RecallLedger(identity.paths.recallLedger),
+          pending: new PendingNudges(identity.paths.recallPending),
+          sidecarsDirectory: join(identity.paths.runtime, "recall", "sidecars"),
+        },
+        options: {
+          agentId: KIBITZER_RECALL_AGENT_ID,
+          logger: {
+            warn: (message, details) => console.warn(`[OMC] memory: ${message}`, details),
+          },
+        },
+        offered: {
+          for: (sessionId) => collector.offeredFor(sessionId),
+          delete: (sessionId, path) => collector.unoffer(sessionId, path),
+        },
+      })
+      kibitzerLifecycle = lifecycle
+      return lifecycle
+    })
+    .catch(() => undefined)
+  const kibitzer = Promise.all([sidecar, engine])
+    .then(([lifecycle, session]) => {
+      if (lifecycle === undefined) return undefined
+      // Structural cast: the host view narrows ctx.agent/ctx.tool/ctx.session to the members
+      // this module touches; the live registration is verified by the phase-4c smoke.
+      return registerV2KibitzerAgent(
+        { agent: ctx.agent, tool: ctx.tool, session: ctx.session } as unknown as V2KibitzerAgentHost,
+        lifecycle,
+        createKibitzerSidecarTools({
+          workspaceRoot: ctx.location.directory,
+          memory: { repo: session.repo, corpusCache: new RecallCorpusCache({ shared: true }) },
+          runtimeFor: (sessionID) => kibitzerLifecycle?.runtimeFor(sessionID),
+        }).tools,
+      )
+    })
+    .catch((error) => {
+      console.error("[OMC] memory: kibitzer agent and tool registration failed:", error)
+      return undefined
+    })
   const collectInFlight = new Set<string>()
   const capture = createMemoryEventCapture(
     { session: ctx.session, tool: ctx.tool },
@@ -115,15 +199,14 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     if (collector === undefined || collectInFlight.has(sessionID)) return
     collectInFlight.add(sessionID)
     try {
-      // The prompt hook fires at admission, before the user message lands on the branch; the
-      // captured prompt body is the newest user text (the senpi composition reads it the same
-      // way through its before_agent_start capture).
-      const userTexts = [
-        ...branch
-          .filter((entry): entry is { type: string; text: string } => isUserMessage(entry))
-          .map((entry) => entry.text),
-        ...(event.kind === "prompt" ? [event.body] : []),
-      ]
+      // The prompt hook fires at admission, before the user message lands on the branch, so the
+      // captured prompt body is the newest user text. plannerUserTexts feeds the planner a
+      // newest-first window (senpi parity) - an oldest-first list would let turn-one words crowd
+      // out the newest turn's terms and starve the wake gate of candidates.
+      const userTexts = plannerUserTexts(
+        branch.filter((entry): entry is { type: string; text: string } => isUserMessage(entry)).map((entry) => entry.text),
+        event.kind === "prompt" ? event.body : undefined,
+      )
       const toolTexts = stream
         .peek()
         .events.filter((captured) => captured.kind === "tool_call")
@@ -135,7 +218,28 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
         toolTexts,
         entries: branch,
       })
-      if (outcome !== undefined) tapCollectOutcome(sessionID, outcome)
+      if (outcome === undefined) return
+      tapCollectOutcome(sessionID, outcome)
+      if (!outcome.decision.wake || outcome.collected === undefined) return
+      const lifecycle = await sidecar
+      if (lifecycle === undefined) return
+      // Fire-and-forget: a wake runs for up to the wake deadline (90s default) and must never
+      // hold this hook or the user's turn open; delivery lands through pending nudge files.
+      // Fail-open like the senpi kibitzer wiring, but loudly: a swallowed wake is a silent
+      // recall regression, so the failure reason goes to the host log.
+      void lifecycle
+        .offer({
+          sessionId: sessionID,
+          candidates: outcome.decision.candidates,
+          surfaced: outcome.collected.surfaced,
+          maxItems: outcome.collected.maxItems,
+          branch: async () =>
+            (await ctx.session.context({ sessionID })) as readonly KibitzerBranchMessageLike[],
+          stream: stream as unknown as KibitzerEventStream,
+        })
+        .catch((error: unknown) => {
+          console.error("[OMC] memory: kibitzer wake failed:", error)
+        })
     } catch {
       // Fail-open: a failed recall collection never disturbs the turn.
     } finally {
@@ -175,6 +279,8 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     tool,
     capture,
     recall,
+    sidecar,
+    kibitzer,
     dispose() {
       void promptHook.dispose()
       void contextHook.dispose()
@@ -182,6 +288,8 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
       void tool.then((registration) => registration.dispose()).catch(() => {})
       void capture.then((instance) => instance.dispose()).catch(() => {})
       void recall.then((collector) => collector?.dispose()).catch(() => {})
+      void kibitzer.then((registration) => registration?.dispose()).catch(() => {})
+      void sidecar.then((lifecycle) => lifecycle?.shutdown()).catch(() => {})
     },
   }
   console.info(`[OMC] memory: identity ${identity.id} at ${identity.paths.root}`)

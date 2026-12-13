@@ -62,6 +62,10 @@ export const BUILD_NODES: BuildNode[] = [
     deps: [],
   },
   { id: "shared-skills-assets", command: "bun", args: ["run", "build:shared-skills-assets"], deps: ["index"] },
+  // The plugin bundle inlines memory-core's asset loaders, whose import.meta.url then points at
+  // dist/index.js — every persona markdown must be copied beside the bundle or the loaders throw
+  // ENOENT at runtime (first seen when the kibitzer agent registration died mid-transform).
+  { id: "memory-personas", command: "bun", args: ["run", "build:memory-personas"], deps: ["index"] },
   { id: "node-require-shim", command: "bun", args: ["run", "build:node-require-shim"], deps: ["index"] },
   { id: "declarations", command: "tsc", args: ["--emitDeclarationOnly"], deps: [] },
   {

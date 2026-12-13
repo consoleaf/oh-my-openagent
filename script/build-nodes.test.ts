@@ -30,6 +30,7 @@ describe("selectBuildNodes", () => {
       "schema",
       "omo-schema",
       "shared-skills-assets",
+      "memory-personas",
       "node-require-shim",
       "lsp-tools-mcp",
       "git-bash-mcp",

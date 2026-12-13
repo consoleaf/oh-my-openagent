@@ -142,6 +142,7 @@
     "brand-logo:check": "bun script/build-brand-logo.ts --check",
     "build:materialize-frontend": "node packages/omo-codex/plugin/scripts/materialize-shared-upstreams.mjs --strict",
     "build:shared-skills-assets": "bun run build:materialize-frontend && rm -rf dist/skills && cp -R packages/shared-skills/skills dist/skills",
+    "build:memory-personas": "cp packages/memory-core/src/recall/assets/kibitzer-persona.md packages/memory-core/src/reflection/assets/reflection-persona.md packages/memory-core/src/reflection/assets/dream-persona.md packages/memory-core/src/facts/assets/facts-persona.md dist/",
     "build:lsp-tools-mcp": "npm --prefix packages/lsp-tools-mcp ci && npm --prefix packages/lsp-tools-mcp run build",
     "build:lsp-daemon": "npm --prefix packages/lsp-daemon ci && npm --prefix packages/lsp-daemon run build",
     "build:node-require-shim": "bun run script/patch-node-require-shim.ts",

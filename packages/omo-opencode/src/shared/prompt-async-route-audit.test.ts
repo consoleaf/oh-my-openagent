@@ -60,6 +60,10 @@ const RAW_PROMPT_ALLOWLIST = new Map<string, string>([
     path.join(SOURCE_ROOT, "v2", "orchestration.ts"),
     "OpenCode V2 plugin runtime dispatches child-session prompts through the V2 client; the V1 prompt-async gate does not exist in the V2 host, so the main-session injection invariant does not apply",
   ],
+  [
+    path.join(SOURCE_ROOT, "memory", "kibitzer", "sidecar.ts"),
+    "drives the V2 kibitzer recall SIDECAR child session through the V2 plugin session domain; the recall sidecar never prompts a main session (nudges land through pending files), so the main-session injection invariant does not apply",
+  ],
 ])
 
 async function listSourceFiles(directory: string): Promise<string[]> {
