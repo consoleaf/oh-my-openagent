@@ -10,6 +10,7 @@ import {
 import { Plugin } from "@opencode/plugin"
 import { MemoryBindingRegistry } from "./binding"
 import { resolveMemoryPluginOptions, type MemoryPluginOptions } from "./config"
+import { createV2KibitzerDelivery, type V2KibitzerDelivery, type V2KibitzerDeliverySessionApi } from "./kibitzer/delivery"
 import { createMemoryEventCapture, sanitizedSessionId, type MemoryEventCapture } from "./kibitzer/capture"
 import { type KibitzerEventStream } from "./kibitzer/events"
 import {
@@ -44,6 +45,7 @@ export interface MemoryPluginState {
   readonly recall: Promise<V2RecallCollector | undefined>
   readonly sidecar: Promise<V2KibitzerLifecycle | undefined>
   readonly kibitzer: Promise<V2KibitzerRegistration | undefined>
+  readonly delivery: V2KibitzerDelivery
   dispose(): void
 }
 
@@ -76,6 +78,20 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
   const engine = prepareV2MemoryEngineSession(identity.id, identity.paths, {
     lockWaitTimeoutMs: options.lockWaitTimeoutMs,
   })
+  // One pending store and one ledger serve both the sidecar (writes validated nudges, marks
+  // surfaced paths) and the delivery gates below (drain/steer/retract) — two instances would
+  // race take-vs-write on the same files.
+  const pendingNudges = new PendingNudges(identity.paths.recallPending)
+  const recallLedger = new RecallLedger(identity.paths.recallLedger)
+  // Structural cast: the plugin session domain satisfies this subset at runtime; the 4d smoke
+  // drives synthetic through it.
+  const delivery = createV2KibitzerDelivery({
+    pending: pendingNudges,
+    session: ctx.session as unknown as V2KibitzerDeliverySessionApi,
+    logger: {
+      warn: (message, details) => console.warn(`[OMC] memory: ${message}`, details),
+    },
+  })
   // The sidecar lifecycle ref is declared before the hooks so the prompt hook can keep
   // kibitzer CHILD sessions out of the binding pipeline: children must never grow their own
   // capture→collect→wake chains (a child envelope prompt would otherwise look like a user
@@ -84,6 +100,9 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
   const promptHook = await ctx.session.hook("prompt", (event) => {
     if (kibitzerLifecycle?.isChildSession(event.sessionID) === true) return
     bindings.bind(event.sessionID)
+    // Drain pending nudges into the turn being admitted; fire-and-forget because submitting
+    // another inbox item from inside admission must not hold the serialized admission path.
+    void delivery.drainForPrompt(event.sessionID).catch(() => {})
   })
   const projection = engine
     .then(
@@ -107,6 +126,9 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     const instance = await projection
     if (instance === undefined) return
     await instance.repin(event.sessionID)
+    // The compacted context no longer matches the one the kibitzer judgment was made
+    // against; retract pending nudges (senpi's onCompactionAccepted).
+    void delivery.onCompaction(event.sessionID).catch(() => {})
   })
   const tool = registerMemoryTool(
     { tool: ctx.tool, session: ctx.session },
@@ -138,8 +160,8 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
         session: ctx.session as unknown as V2KibitzerSessionApi,
         sessionDirectory: ctx.location.directory,
         deliveries: {
-          ledger: new RecallLedger(identity.paths.recallLedger),
-          pending: new PendingNudges(identity.paths.recallPending),
+          ledger: recallLedger,
+          pending: pendingNudges,
           sidecarsDirectory: join(identity.paths.runtime, "recall", "sidecars"),
         },
         options: {
@@ -184,6 +206,18 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
       isMemorySession: (sessionID) => bindings.get(sessionID) !== undefined,
       debugEvents: process.env["OMO_MEMORY_DEBUG_EVENTS"] === "1",
       onEvent: (sessionID, event, branch, stream) => {
+        if (event.kind === "tool_result") {
+          // Steer gate: a tool result is always followed by a model call, so a steer submitted
+          // now merges into the running turn; skipped for kibitzer children (no nudges of
+          // their own) and unbound sessions.
+          if (
+            kibitzerLifecycle?.isChildSession(sessionID) !== true &&
+            bindings.get(sessionID) !== undefined
+          ) {
+            void delivery.steerAfterToolResult(sessionID).catch(() => {})
+          }
+          return
+        }
         if (event.kind !== "prompt" && event.kind !== "tool_call") return
         void runRecallCollection(sessionID, event, branch, stream)
       },
@@ -281,6 +315,7 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
     recall,
     sidecar,
     kibitzer,
+    delivery,
     dispose() {
       void promptHook.dispose()
       void contextHook.dispose()
