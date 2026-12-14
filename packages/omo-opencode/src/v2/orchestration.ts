@@ -98,11 +98,11 @@ function getRegistry(): BackgroundTaskRegistry {
   const globalThisWithRegistry = globalThis as typeof globalThis & {
     [REGISTRY_GLOBAL_KEY]?: BackgroundTaskRegistry
   }
-  globalThisWithRegistry[REGISTRY_GLOBAL_KEY] ??= {
+  const registry = (globalThisWithRegistry[REGISTRY_GLOBAL_KEY] ??= {
     active: new Map<string, BackgroundTask>(),
     completed: new Map<string, BackgroundTask>(),
-  }
-  return globalThisWithRegistry[REGISTRY_GLOBAL_KEY]!
+  })
+  return registry
 }
 
 function redactTask(task: BackgroundTask): BackgroundTask {
