@@ -102,13 +102,15 @@ function normalizeContext7ApiKey(value: string | undefined): string | null {
 }
 
 function isPlaceholderContext7ApiKey(value: string): boolean {
-  const normalized = value.trim().toLowerCase().replace(/[<>"'`]/g, "").replace(/[\s_-]+/g, " ")
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[<>"'`]/g, "")
+    .replace(/[\s_-]+/g, " ")
   return normalized.length === 0 || normalized === "your api key"
 }
 
-export function createContext7Config(
-  env: Record<string, string | undefined> = process.env,
-): V1RemoteMcpConfig {
+export function createContext7Config(env: Record<string, string | undefined> = process.env): V1RemoteMcpConfig {
   const apiKey = normalizeContext7ApiKey(env.CONTEXT7_API_KEY)
   return {
     type: "remote",
@@ -155,9 +157,7 @@ export function createWebsearchConfig(
  * daemon bootstrap (ancestor CLI resolver + npm install steps) is NOT ported —
  * see the honest-limitation note in the task evidence.
  */
-export function createLspServerConfig(
-  env: Record<string, string | undefined> = process.env,
-): V1LocalMcpConfig {
+export function createLspServerConfig(env: Record<string, string | undefined> = process.env): V1LocalMcpConfig {
   const daemonCli = env.OMO_LSP_DAEMON_CLI
   const available = typeof daemonCli === "string" && daemonCli.length > 0
   return {
@@ -218,19 +218,14 @@ const omoMcpRpc = {
     list: {
       input: z.object({}),
       output: z.object({
-        servers: z.array(
-          z.object({ name: z.string(), status: z.string(), error: z.string().optional() }),
-        ),
+        servers: z.array(z.object({ name: z.string(), status: z.string(), error: z.string().optional() })),
       }),
     },
   },
   events: {},
 }
 
-export async function registerMcp(
-  ctx: PluginContext,
-  options: RegisterMcpOptions = {},
-): Promise<() => Promise<void>> {
+export async function registerMcp(ctx: PluginContext, options: RegisterMcpOptions = {}): Promise<() => Promise<void>> {
   const builtins = createBuiltinMcps(options)
   const servers: Record<string, V1McpConfig> = { ...builtins, ...(options.extraServers ?? {}) }
 
@@ -241,21 +236,18 @@ export async function registerMcp(
 
   // Diagnostic RPC (id "omo.mcp") — exposes the live `ctx.mcp.list()` so the
   // runtime proof can assert the injected servers are visible to the session.
-  const rpc = await ctx.rpc.register(
-    omoMcpRpc,
-    {
-      list: async () => {
-        const result = await ctx.mcp.list()
-        return {
-          servers: result.data.map((server) => ({
-            name: server.name,
-            status: server.status.status,
-            ...("error" in server.status ? { error: server.status.error } : {}),
-          })),
-        }
-      },
+  const rpc = await ctx.rpc.register(omoMcpRpc, {
+    list: async () => {
+      const result = await ctx.mcp.list()
+      return {
+        servers: result.data.map((server) => ({
+          name: server.name,
+          status: server.status.status,
+          ...("error" in server.status ? { error: server.status.error } : {}),
+        })),
+      }
     },
-  )
+  })
 
   return async () => {
     await rpc.dispose()

@@ -96,54 +96,57 @@ export function createKibitzerGrepTool(
       if (runtime === undefined) {
         return rejection("invalid_argument", "not a kibitzer wake session; this tool only runs inside a sidecar wake")
       }
-      return budgeted(runtime.budget, async (boundedParams: { pattern: string; path?: string; ignore_case?: boolean }, signal) => {
-        const params = boundedParams
-        let pattern: RegExp
-      try {
-        pattern = new RegExp(params.pattern, params.ignore_case === true ? "i" : "")
-      } catch (error) {
-        return rejection("invalid_pattern", error instanceof Error ? error.message : String(error))
-      }
-      const resolved = await resolveWorkspacePath(input.workspaceRoot, params.path ?? ".")
-      if (!resolved.ok) return rejection(resolved.code, resolved.message, params.path)
-      let info
-      try {
-        info = await stat(resolved.path)
-      } catch {
-        return rejection("not_found", `"${params.path ?? "."}" does not exist.`, params.path)
-      }
-      const root = await realpath(input.workspaceRoot)
-      const now = input.now ?? Date.now
-      const context: ScanContext = { caps: input.caps, now, deadline: now() + input.caps.grepScanMs, signal }
-      const candidates = info.isFile()
-        ? ({ files: [resolved.path] } satisfies Candidates)
-        : await collectCandidates(root, resolved.path, input.git ?? createNodeGitExec(), context)
+      return budgeted(
+        runtime.budget,
+        async (boundedParams: { pattern: string; path?: string; ignore_case?: boolean }, signal) => {
+          const params = boundedParams
+          let pattern: RegExp
+          try {
+            pattern = new RegExp(params.pattern, params.ignore_case === true ? "i" : "")
+          } catch (error) {
+            return rejection("invalid_pattern", error instanceof Error ? error.message : String(error))
+          }
+          const resolved = await resolveWorkspacePath(input.workspaceRoot, params.path ?? ".")
+          if (!resolved.ok) return rejection(resolved.code, resolved.message, params.path)
+          let info
+          try {
+            info = await stat(resolved.path)
+          } catch {
+            return rejection("not_found", `"${params.path ?? "."}" does not exist.`, params.path)
+          }
+          const root = await realpath(input.workspaceRoot)
+          const now = input.now ?? Date.now
+          const context: ScanContext = { caps: input.caps, now, deadline: now() + input.caps.grepScanMs, signal }
+          const candidates = info.isFile()
+            ? ({ files: [resolved.path] } satisfies Candidates)
+            : await collectCandidates(root, resolved.path, input.git ?? createNodeGitExec(), context)
 
-      const matches: KibitzerGrepMatch[] = []
-      let stopped = candidates.stopped
-      let bytes = 0
-      for (const file of candidates.files) {
-        if (context.signal?.aborted === true) {
-          stopped ??= "aborted"
-          break
-        }
-        if (bytes >= input.caps.grepScanBytes) {
-          stopped ??= "bytes"
-          break
-        }
-        if (now() >= context.deadline) {
-          stopped ??= "time"
-          break
-        }
-        const outcome = await grepFile(file, relative(root, file), pattern, matches, input.caps)
-        bytes += outcome.bytes
-        if (outcome.capped) {
-          stopped ??= "matches"
-          break
-        }
-      }
-      return okJson(stopped === undefined ? { matches, truncated: false } : { matches, truncated: true, stopped })
-      })(params, context.signal)
+          const matches: KibitzerGrepMatch[] = []
+          let stopped = candidates.stopped
+          let bytes = 0
+          for (const file of candidates.files) {
+            if (context.signal?.aborted === true) {
+              stopped ??= "aborted"
+              break
+            }
+            if (bytes >= input.caps.grepScanBytes) {
+              stopped ??= "bytes"
+              break
+            }
+            if (now() >= context.deadline) {
+              stopped ??= "time"
+              break
+            }
+            const outcome = await grepFile(file, relative(root, file), pattern, matches, input.caps)
+            bytes += outcome.bytes
+            if (outcome.capped) {
+              stopped ??= "matches"
+              break
+            }
+          }
+          return okJson(stopped === undefined ? { matches, truncated: false } : { matches, truncated: true, stopped })
+        },
+      )(params, context.signal)
     },
   }
 }

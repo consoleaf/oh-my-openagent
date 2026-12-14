@@ -59,9 +59,7 @@ function readSidebarView(directory: string): SidebarView {
  * Registers the `sidebar.content` slot and starts the mirror-file poll loop.
  * Returns a cleanup function that clears the timer and unregisters the slot.
  */
-export async function registerSidebarSlot(
-  ctx: Plugin.Context,
-): Promise<() => void> {
+export async function registerSidebarSlot(ctx: Plugin.Context): Promise<() => void> {
   const directory = ctx.location?.directory
   if (directory === undefined) {
     // V1 `api.state.path.directory` was always present; V2 `ctx.location`
@@ -77,10 +75,7 @@ export async function registerSidebarSlot(
     return () => undefined
   }
 
-  const [state, mutate] = ctx.storage.memory<SidebarState>(
-    "omo-sidebar-view",
-    { initial: { key: "", view: null } },
-  )
+  const [state, mutate] = ctx.storage.memory<SidebarState>("omo-sidebar-view", { initial: { key: "", view: null } })
 
   let disposed = false
   let inFlight = false

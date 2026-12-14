@@ -61,10 +61,13 @@ function fakeHost(messages: readonly V2SessionTurnSource[]): { host: MemoryToolH
     },
     session: { context: async () => messages },
   }
-  return { host, captured: () => {
-    if (added === undefined) throw new Error("registerMemoryTool did not add the memory tool")
-    return added
-  } }
+  return {
+    host,
+    captured: () => {
+      if (added === undefined) throw new Error("registerMemoryTool did not add the memory tool")
+      return added
+    },
+  }
 }
 
 interface ToolHarness {

@@ -61,10 +61,7 @@ export async function registerBtwSideTui(ctx: Plugin.Context): Promise<() => voi
 
   // Reactive mirror of the (non-reactive) controller state, so the
   // `prompt.footer` claim re-renders via Solid when the BTW phase changes.
-  const [btwUi, setBtwUi] = ctx.storage.memory<BtwUiState>(
-    "omo-btw-ui",
-    { initial: INITIAL_BTW_UI_STATE },
-  )
+  const [btwUi, setBtwUi] = ctx.storage.memory<BtwUiState>("omo-btw-ui", { initial: INITIAL_BTW_UI_STATE })
 
   const adoptionCache = createBtwAdoptionCache()
   const adoptionRequests = new Map<string, Promise<void>>()
@@ -108,10 +105,7 @@ export async function registerBtwSideTui(ctx: Plugin.Context): Promise<() => voi
     },
   })
 
-  async function adoptValidatedMetadata(
-    sessionID: string,
-    parentSessionID: string,
-  ): Promise<void> {
+  async function adoptValidatedMetadata(sessionID: string, parentSessionID: string): Promise<void> {
     if (controller === undefined) return
     if (!adoptionGuard.canApply(sessionID, parentSessionID)) return
     if (!(await parentValidator.exists(parentSessionID))) return

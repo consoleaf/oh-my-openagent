@@ -166,8 +166,7 @@ export type ConfigMigrationDryRunResult = {
 }
 
 export function runConfigMigrationDryRun(options: ConfigMigrationDryRunOptions = {}): ConfigMigrationDryRunResult {
-  const configDir =
-    options.configDir ?? process.env.OPENCODE_CONFIG_DIR ?? join(homedir(), ".config", "opencode")
+  const configDir = options.configDir ?? process.env.OPENCODE_CONFIG_DIR ?? join(homedir(), ".config", "opencode")
   const configPath = join(configDir, "opencode.json")
 
   let changes: ConfigFieldChange[] = []
@@ -246,31 +245,26 @@ export async function registerConfigMigrationDryRun(
   )
   for (const change of result.changes) {
     // eslint-disable-next-line no-console
-    console.log(
-      `[omo.config]   ${change.field} → ${change.to ?? "(semantic)"} [${change.kind}] ${change.note}`,
-    )
+    console.log(`[omo.config]   ${change.field} → ${change.to ?? "(semantic)"} [${change.kind}] ${change.note}`)
   }
 
-  const rpc = await ctx.rpc.register(
-    omoConfigRpc,
-    {
-      report: async () => ({
-        configDir: result.configDir,
-        configPath: result.configPath,
-        ...(result.configReadError !== undefined ? { configReadError: result.configReadError } : {}),
-        changes: result.changes.map(serializeChange),
-        tuiRename: {
-          from: result.tuiRename.from,
-          to: result.tuiRename.to,
-          present: result.tuiRename.present,
-          note: result.tuiRename.note,
-        },
-      }),
-      preview: async (input) => ({
-        changes: migrateConfigFields(input.config).changes.map(serializeChange),
-      }),
-    },
-  )
+  const rpc = await ctx.rpc.register(omoConfigRpc, {
+    report: async () => ({
+      configDir: result.configDir,
+      configPath: result.configPath,
+      ...(result.configReadError !== undefined ? { configReadError: result.configReadError } : {}),
+      changes: result.changes.map(serializeChange),
+      tuiRename: {
+        from: result.tuiRename.from,
+        to: result.tuiRename.to,
+        present: result.tuiRename.present,
+        note: result.tuiRename.note,
+      },
+    }),
+    preview: async (input) => ({
+      changes: migrateConfigFields(input.config).changes.map(serializeChange),
+    }),
+  })
 
   return async () => {
     await rpc.dispose()

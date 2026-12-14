@@ -1,23 +1,18 @@
 import { appendFileSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 
-import {
-  PendingNudges,
-  RecallCorpusCache,
-  RecallLedger,
-  type MemoryIdentity,
-} from "@oh-my-opencode/memory-core"
+import { PendingNudges, RecallCorpusCache, RecallLedger, type MemoryIdentity } from "@oh-my-opencode/memory-core"
 import { Plugin } from "@opencode/plugin"
 import { MemoryBindingRegistry } from "./binding"
 import { resolveMemoryPluginOptions, type MemoryPluginOptions } from "./config"
-import { createV2KibitzerDelivery, type V2KibitzerDelivery, type V2KibitzerDeliverySessionApi } from "./kibitzer/delivery"
+import {
+  createV2KibitzerDelivery,
+  type V2KibitzerDelivery,
+  type V2KibitzerDeliverySessionApi,
+} from "./kibitzer/delivery"
 import { createMemoryEventCapture, sanitizedSessionId, type MemoryEventCapture } from "./kibitzer/capture"
 import { type KibitzerEventStream } from "./kibitzer/events"
-import {
-  createV2KibitzerLifecycle,
-  type V2KibitzerLifecycle,
-  type V2KibitzerSessionApi,
-} from "./kibitzer/sidecar"
+import { createV2KibitzerLifecycle, type V2KibitzerLifecycle, type V2KibitzerSessionApi } from "./kibitzer/sidecar"
 import {
   KIBITZER_RECALL_AGENT_ID,
   registerV2KibitzerAgent,
@@ -210,10 +205,7 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
           // Steer gate: a tool result is always followed by a model call, so a steer submitted
           // now merges into the running turn; skipped for kibitzer children (no nudges of
           // their own) and unbound sessions.
-          if (
-            kibitzerLifecycle?.isChildSession(sessionID) !== true &&
-            bindings.get(sessionID) !== undefined
-          ) {
+          if (kibitzerLifecycle?.isChildSession(sessionID) !== true && bindings.get(sessionID) !== undefined) {
             void delivery.steerAfterToolResult(sessionID).catch(() => {})
           }
           return
@@ -238,7 +230,9 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
       // newest-first window (senpi parity) - an oldest-first list would let turn-one words crowd
       // out the newest turn's terms and starve the wake gate of candidates.
       const userTexts = plannerUserTexts(
-        branch.filter((entry): entry is { type: string; text: string } => isUserMessage(entry)).map((entry) => entry.text),
+        branch
+          .filter((entry): entry is { type: string; text: string } => isUserMessage(entry))
+          .map((entry) => entry.text),
         event.kind === "prompt" ? event.body : undefined,
       )
       const toolTexts = stream
@@ -267,8 +261,7 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
           candidates: outcome.decision.candidates,
           surfaced: outcome.collected.surfaced,
           maxItems: outcome.collected.maxItems,
-          branch: async () =>
-            (await ctx.session.context({ sessionID })) as readonly KibitzerBranchMessageLike[],
+          branch: async () => (await ctx.session.context({ sessionID })) as readonly KibitzerBranchMessageLike[],
           stream: stream as unknown as KibitzerEventStream,
         })
         .catch((error: unknown) => {
@@ -280,7 +273,13 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
       collectInFlight.delete(sessionID)
     }
   }
-  function tapCollectOutcome(sessionID: string, outcome: { trigger: string; decision: { wake: boolean; reason?: string; candidates?: ReadonlyArray<{ path: string }> } }): void {
+  function tapCollectOutcome(
+    sessionID: string,
+    outcome: {
+      trigger: string
+      decision: { wake: boolean; reason?: string; candidates?: ReadonlyArray<{ path: string }> }
+    },
+  ): void {
     if (process.env["OMO_MEMORY_DEBUG_EVENTS"] !== "1") return
     try {
       const directory = join(identity.paths.runtime, "recall", "debug")

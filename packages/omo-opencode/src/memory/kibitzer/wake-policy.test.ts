@@ -27,7 +27,10 @@ describe("kibitzer wake policy", () => {
   })
 
   test("deduplicates, drops surfaced and system paths, and keeps batch order", () => {
-    const collector = { offered: new Set<string>(["notes/offered.md"]), surfaced: new Set<string>(["notes/surfaced.md"]) }
+    const collector = {
+      offered: new Set<string>(["notes/offered.md"]),
+      surfaced: new Set<string>(["notes/surfaced.md"]),
+    }
     const cooldown = createAcceptedNudgeCooldown()
     const decision = decideWake({
       candidates: [
@@ -48,7 +51,15 @@ describe("kibitzer wake policy", () => {
 
   test("silence reasons: max_items, no candidates, cooldown after freshness", () => {
     const cooldown = createAcceptedNudgeCooldown()
-    expect(decideWake({ candidates: [candidate("notes/a.md")], maxItems: 0, cooldown, offered: new Set(), surfaced: new Set() })).toEqual({
+    expect(
+      decideWake({
+        candidates: [candidate("notes/a.md")],
+        maxItems: 0,
+        cooldown,
+        offered: new Set(),
+        surfaced: new Set(),
+      }),
+    ).toEqual({
       wake: false,
       reason: "max_items_zero",
     })
@@ -58,7 +69,15 @@ describe("kibitzer wake policy", () => {
     })
     for (let index = 0; index < ACCEPTED_NUDGE_COOLDOWN_LIMIT; index += 1) cooldown.charge()
     // Freshness is decided before the cooldown, so the reason is cooldown - not no_new_candidate.
-    expect(decideWake({ candidates: [candidate("notes/a.md")], maxItems: 2, cooldown, offered: new Set(), surfaced: new Set() })).toEqual({
+    expect(
+      decideWake({
+        candidates: [candidate("notes/a.md")],
+        maxItems: 2,
+        cooldown,
+        offered: new Set(),
+        surfaced: new Set(),
+      }),
+    ).toEqual({
       wake: false,
       reason: "cooldown",
     })

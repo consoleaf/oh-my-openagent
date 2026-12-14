@@ -34,13 +34,17 @@ export function resolveMemoryPluginOptions(raw: unknown): MemoryPluginOptions {
   const source = isRecord(raw) ? raw : {}
   const enabled = source.enabled === undefined ? true : source.enabled === true
   const lockWaitTimeoutMs =
-    typeof source.lockWaitTimeoutMs === "number" && Number.isFinite(source.lockWaitTimeoutMs) && source.lockWaitTimeoutMs > 0
+    typeof source.lockWaitTimeoutMs === "number" &&
+    Number.isFinite(source.lockWaitTimeoutMs) &&
+    source.lockWaitTimeoutMs > 0
       ? source.lockWaitTimeoutMs
       : DEFAULT_MEMORY_LOCK_WAIT_TIMEOUT_MS
   return {
     enabled,
     ...(typeof source.agentId === "string" && source.agentId.trim() !== "" ? { agentId: source.agentId.trim() } : {}),
-    ...(typeof source.memoryDir === "string" && source.memoryDir.trim() !== "" ? { memoryDir: source.memoryDir.trim() } : {}),
+    ...(typeof source.memoryDir === "string" && source.memoryDir.trim() !== ""
+      ? { memoryDir: source.memoryDir.trim() }
+      : {}),
     lockWaitTimeoutMs,
     ...(source.recall === undefined ? {} : { recall: resolveNestedRecallOptions(source.recall) }),
   }

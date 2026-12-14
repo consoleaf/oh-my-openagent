@@ -1,10 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client"
 
-import type {
-  BtwSessionMessage,
-  BtwSideControllerDependencies,
-} from "../../features/btw-side/tui-controller-types"
+import type { BtwSessionMessage, BtwSideControllerDependencies } from "../../features/btw-side/tui-controller-types"
 
 /**
  * [OMC] v2 TUI session bridge (task 15).
@@ -33,17 +30,11 @@ export function currentTuiSessionID(ctx: Plugin.Context): string | undefined {
   return route.type === "session" ? route.sessionID : undefined
 }
 
-export function isCurrentTuiSession(
-  ctx: Plugin.Context,
-  sessionID: string | undefined,
-): boolean {
+export function isCurrentTuiSession(ctx: Plugin.Context, sessionID: string | undefined): boolean {
   return currentTuiSessionID(ctx) === sessionID
 }
 
-export function parentTuiStatusLabel(
-  ctx: Plugin.Context,
-  parentSessionID: string,
-): string {
+export function parentTuiStatusLabel(ctx: Plugin.Context, parentSessionID: string): string {
   const permissions = ctx.data.session.permission.list(parentSessionID)
   if (permissions !== undefined && permissions.length > 0) {
     return "main needs permission"
@@ -52,9 +43,7 @@ export function parentTuiStatusLabel(
   if (forms !== undefined && forms.length > 0) {
     return "main needs input"
   }
-  return ctx.data.session.status(parentSessionID) === "running"
-    ? "main working"
-    : "main ready"
+  return ctx.data.session.status(parentSessionID) === "running" ? "main working" : "main ready"
 }
 
 /**
@@ -75,18 +64,14 @@ function toBtwMessage(message: SessionMessageInfo): BtwSessionMessage | undefine
       info: {
         id: message.id,
         role: "assistant",
-        ...(message.time.completed !== undefined
-          ? { time: { completed: message.time.completed } }
-          : {}),
+        ...(message.time.completed !== undefined ? { time: { completed: message.time.completed } } : {}),
       },
     }
   }
   return undefined
 }
 
-export function createBtwControllerDependencies(
-  ctx: Plugin.Context,
-): BtwSideControllerDependencies {
+export function createBtwControllerDependencies(ctx: Plugin.Context): BtwSideControllerDependencies {
   return {
     getCurrentSessionID: () => currentTuiSessionID(ctx),
     getSession: (sessionID) => {
@@ -115,9 +100,7 @@ export function createBtwControllerDependencies(
       const session = await ctx.client.session.create({
         title: input.title,
         ...(input.agent !== undefined ? { agent: input.agent } : {}),
-        ...(input.model !== undefined
-          ? { model: { id: input.model.id, providerID: input.model.providerID } }
-          : {}),
+        ...(input.model !== undefined ? { model: { id: input.model.id, providerID: input.model.providerID } } : {}),
         metadata: toJsonMetadata(input.metadata),
       })
       return { id: session.id, title: session.title ?? "" }

@@ -1894,8 +1894,7 @@ const OMC_AGENTS: readonly AgentDefinition[] = [
   {
     id: "atlas",
     name: "Atlas",
-    description:
-      "Orchestrates work via task() to complete ALL tasks in a todo list until fully done. (Atlas - [OMC])",
+    description: "Orchestrates work via task() to complete ALL tasks in a todo list until fully done. (Atlas - [OMC])",
     mode: "primary",
     system: ATLAS_SYSTEM,
     color: "#10B981",
@@ -1903,8 +1902,7 @@ const OMC_AGENTS: readonly AgentDefinition[] = [
   {
     id: "sisyphus-junior",
     name: "Sisyphus-Junior",
-    description:
-      "Focused task executor. Same discipline, no delegation. (Sisyphus-Junior - [OMC])",
+    description: "Focused task executor. Same discipline, no delegation. (Sisyphus-Junior - [OMC])",
     mode: "subagent",
     system: SISYPHUS_JUNIOR_SYSTEM,
     color: "#20B2AA",

@@ -43,7 +43,7 @@ const globInputSchema = z.object({
     .optional()
     .describe(
       "The directory to search in. If not specified, the current working directory will be used. " +
-        "IMPORTANT: Omit this field to use the default directory. DO NOT enter \"undefined\" or \"null\" - " +
+        'IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - ' +
         "simply omit it for the default behavior. Must be a valid directory path if provided.",
     ),
 })
@@ -52,24 +52,15 @@ type GlobInput = z.infer<typeof globInputSchema>
 
 const grepInputSchema = z.object({
   pattern: z.string().describe("The regex pattern to search for in file contents"),
-  include: z
-    .string()
-    .optional()
-    .describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
-  path: z
-    .string()
-    .optional()
-    .describe("The directory to search in. Defaults to the current working directory."),
+  include: z.string().optional().describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
+  path: z.string().optional().describe("The directory to search in. Defaults to the current working directory."),
   output_mode: z
     .enum(["content", "files_with_matches", "count"])
     .optional()
     .describe(
       'Output mode: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts per file.',
     ),
-  head_limit: z
-    .number()
-    .optional()
-    .describe("Limit output to first N entries. 0 or omitted means no limit."),
+  head_limit: z.number().optional().describe("Limit output to first N entries. 0 or omitted means no limit."),
 })
 
 type GrepInput = z.infer<typeof grepInputSchema>

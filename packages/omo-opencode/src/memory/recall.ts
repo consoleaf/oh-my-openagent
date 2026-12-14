@@ -22,7 +22,12 @@ import {
   selectRecallCandidates,
 } from "@oh-my-opencode/memory-core"
 
-import { createAcceptedNudgeCooldown, decideWake, type AcceptedNudgeCooldown, type WakeDecision } from "./kibitzer/wake-policy"
+import {
+  createAcceptedNudgeCooldown,
+  decideWake,
+  type AcceptedNudgeCooldown,
+  type WakeDecision,
+} from "./kibitzer/wake-policy"
 import { createTranscriptMentionIndex, type TranscriptMentionIndex } from "./recall-mentions"
 
 export interface V2RecallOptions {
@@ -117,10 +122,7 @@ export function createV2RecallCollector(deps: V2RecallCollectDeps): V2RecallColl
   const cooldown = createAcceptedNudgeCooldown()
   const offeredBySession = new Map<string, Set<string>>()
 
-  async function collect(
-    trigger: V2RecallTrigger,
-    texts: V2RecallSessionTexts,
-  ): Promise<V2RecallOutcome | undefined> {
+  async function collect(trigger: V2RecallTrigger, texts: V2RecallSessionTexts): Promise<V2RecallOutcome | undefined> {
     try {
       const env = deps.env ?? {}
       if (CHILD_SENTINELS.some((sentinel) => env[sentinel] === "1")) return undefined
@@ -198,4 +200,3 @@ export function createV2RecallCollector(deps: V2RecallCollectDeps): V2RecallColl
     },
   }
 }
-

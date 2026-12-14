@@ -226,22 +226,19 @@ export async function registerSkills(
 
   // Diagnostic RPC (id "omo.skill") — exposes the live `ctx.skill.list()` so
   // the runtime proof can assert the fallback skills are loaded in the session.
-  const rpc = await ctx.rpc.register(
-    omoSkillRpc,
-    {
-      list: async () => {
-        const result = await ctx.skill.list()
-        return {
-          skills: result.data.map((skill) => ({
-            id: skill.id,
-            name: skill.name,
-            ...(skill.description !== undefined ? { description: skill.description } : {}),
-            path: skill.path,
-          })),
-        }
-      },
+  const rpc = await ctx.rpc.register(omoSkillRpc, {
+    list: async () => {
+      const result = await ctx.skill.list()
+      return {
+        skills: result.data.map((skill) => ({
+          id: skill.id,
+          name: skill.name,
+          ...(skill.description !== undefined ? { description: skill.description } : {}),
+          path: skill.path,
+        })),
+      }
     },
-  )
+  })
 
   return async () => {
     await rpc.dispose()
