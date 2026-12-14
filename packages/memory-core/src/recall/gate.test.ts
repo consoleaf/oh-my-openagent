@@ -308,6 +308,27 @@ describe("PendingNudges", () => {
     expect(await readdir(dir)).toEqual(namesBefore)
     expect(await store.take("a:b")).toEqual([{ path: "reference/a.md", hint: "alpha" }])
   })
+
+  it("#given concurrent takes for the same session #when raced #then at most one caller consumes the nudges", async () => {
+    // given
+    const dir = await createPendingDir()
+    const store = new PendingNudges(dir)
+    await store.write("session-race", [{ path: "reference/a.md", hint: "alpha" }])
+
+    // when
+    const results = await Promise.all([
+      store.take("session-race"),
+      store.take("session-race"),
+      store.take("session-race"),
+      store.take("session-race"),
+      store.take("session-race"),
+    ])
+
+    // then
+    const nonEmpty = results.filter((batch) => batch.length > 0)
+    expect(nonEmpty).toEqual([[{ path: "reference/a.md", hint: "alpha" }]])
+    expect(await readdir(dir)).toEqual([])
+  })
 })
 
 describe("PendingNudges pre-resident payloads", () => {

@@ -89,4 +89,20 @@ describe("kibitzer nudge delivery", () => {
     expect(await pending.take("ses_retract")).toEqual([])
     expect(calls.length).toBe(0)
   })
+
+  test("concurrent tool-result steers submit a pending nudge only once", async () => {
+    const calls: SyntheticCall[] = []
+    const pending = new PendingNudges(join(scratchRoot, "concurrent", "pending"))
+    await pending.write("ses_parallel", NUDGES)
+    const delivery = createV2KibitzerDelivery({ pending, session: fakeSession(calls) })
+    const results = await Promise.all([
+      delivery.steerAfterToolResult("ses_parallel"),
+      delivery.steerAfterToolResult("ses_parallel"),
+      delivery.steerAfterToolResult("ses_parallel"),
+      delivery.steerAfterToolResult("ses_parallel"),
+    ])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(calls).toHaveLength(1)
+    expect(await pending.take("ses_parallel")).toEqual([])
+  })
 })
