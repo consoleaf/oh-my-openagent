@@ -237,14 +237,14 @@ export async function registerConfigMigrationDryRun(
 
   // Emit the report to stdout so it is captured in the server log (the V2
   // server context has no `log` domain — see shared-context gotcha).
-  // eslint-disable-next-line no-console
+  // eslint-disable-next-line no-console -- the V2 server context has no log domain, so stdout is the report channel
   console.log(
     `[omo.config] dry-run ${result.configPath}: ` +
       `${result.changes.length} field change(s), tui rename ${result.tuiRename.from}→${result.tuiRename.to}` +
       ` (present=${result.tuiRename.present})`,
   )
   for (const change of result.changes) {
-    // eslint-disable-next-line no-console
+    // eslint-disable-next-line no-console -- the V2 server context has no log domain, so stdout is the report channel
     console.log(`[omo.config]   ${change.field} → ${change.to ?? "(semantic)"} [${change.kind}] ${change.note}`)
   }
 
