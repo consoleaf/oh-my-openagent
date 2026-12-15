@@ -104,7 +104,7 @@ export interface V2RecallCollector {
   collect(trigger: V2RecallTrigger, texts: V2RecallSessionTexts): Promise<V2RecallOutcome | undefined>
   /** Paths already handed to this sidecar lifetime (the wake gate's `offered` input). */
   offeredFor(sessionId: string): ReadonlySet<string>
-  /** A wake failed without delivering: the candidate returns to the offered pool for a later wake. */
+  /** A wake judged nothing (it failed, never ran, or hit its deadline): the candidate returns to the offered pool. */
   unoffer(sessionId: string, path: string): void
   /** The accepted-nudge cooldown, charged by the delivery half when a wake actually delivered. */
   readonly cooldown: AcceptedNudgeCooldown
