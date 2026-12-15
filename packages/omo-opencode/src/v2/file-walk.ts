@@ -8,10 +8,14 @@ import { type GitIgnoreScope, isIgnoredByGitIgnore, parseGitIgnore } from "./git
  * Non-blocking file walker for the V2 glob/grep tools.
  *
  * Inside a git work tree, candidates come from `git ls-files --exclude-standard`
- * (tracked plus untracked-not-ignored) so git's own ignore semantics apply. Any
- * git failure or non-git directory falls back to an async `node:fs/promises`
- * walk that prunes `.gitignore` rules per directory. Neither path follows
- * symlinks, and both honor the caller's AbortSignal and the search deadline.
+ * (tracked plus untracked-not-ignored) so git's own ignore semantics apply, in
+ * git's sorted order. A search root that git itself ignores (an explicit `path`
+ * into an ignored directory) lists nothing there, so it is served by the
+ * directory walk rooted at the search path, which does not apply the parent
+ * rules. Any git failure or non-git directory falls back to that same async
+ * `node:fs/promises` walk, which prunes `.gitignore` rules per directory in
+ * depth-first `readdir` order. Neither path follows symlinks, and both honor
+ * the caller's AbortSignal and the search deadline.
  */
 
 export const DEFAULT_SEARCH_TIMEOUT_MS = 60_000
@@ -147,11 +151,22 @@ function runGit(args: readonly string[], cwd: string, context: SearchContext): P
   })
 }
 
+/**
+ * `git check-ignore -q -- .` exits 0 when git ignores `root` itself. That is the
+ * only exit for which `runGit` resolves, with empty stdout.
+ */
+async function isIgnoredRoot(root: string, context: SearchContext): Promise<boolean> {
+  return (await runGit(["check-ignore", "-q", "--", "."], root, context)) !== undefined
+}
+
 async function listGitFiles(root: string, context: SearchContext): Promise<string[] | undefined> {
   if (stopReasonOf(context) !== undefined) return undefined
   try {
     const toplevel = await runGit(["rev-parse", "--show-toplevel"], root, context)
     if (toplevel === undefined) return undefined
+    // An ignored search root would list nothing, so an explicit `path` into it
+    // answers from the directory walk instead.
+    if (await isIgnoredRoot(root, context)) return undefined
     const listed = await runGit(
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
       root,
@@ -161,7 +176,10 @@ async function listGitFiles(root: string, context: SearchContext): Promise<strin
     const paths: string[] = []
     for (const entry of listed.split("\0")) {
       if (entry === "") continue
-      if (entry.split("/").some((segment) => IGNORED_DIRS.has(segment))) continue
+      // Entries are files, so only the leading segments name a directory; a
+      // file may share a directory's name.
+      const directories = entry.split("/").slice(0, -1)
+      if (directories.some((segment) => IGNORED_DIRS.has(segment))) continue
       paths.push(entry)
     }
     return paths

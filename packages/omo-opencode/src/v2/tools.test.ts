@@ -41,6 +41,8 @@ interface ToolHarness {
 
 const tempRoots: string[] = []
 
+// The preload points `tmpdir()` at /tmp/omo-test-run-<id>, outside any work tree,
+// which is what keeps the "non-git" cases below on the fallback walk.
 async function makeTempRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "omo-v2-tools-"))
   tempRoots.push(root)
@@ -258,6 +260,56 @@ describe("v2 glob/grep .gitignore support", () => {
     expect(viaRpc.content).toContain(join(root, ".omo/rules/rule.md"))
     expect(viaRpc.content).toContain(join(root, "tracked.log"))
     expect(viaRpc.content).not.toContain(".omo/teams/state.json")
+  })
+
+  it("#given a git work tree with an ignored directory #when path points into it #then glob and grep search it without the parent rules", async () => {
+    const root = await makeTempRoot()
+    await writeTree(root, {
+      ".gitignore": "logs/\n*.skip\n",
+      "logs/.gitignore": "junk.txt\n",
+      "logs/a.txt": "needle a\n",
+      "logs/b.skip": "needle b\n",
+      "logs/junk.txt": "needle junk\n",
+      "logs/plain/c.txt": "needle c\n",
+      "top.txt": "needle top\n",
+    })
+    await gitInit(root)
+    const harness = await createHarness(root)
+
+    // Without `path` git still decides: the ignored directory stays excluded.
+    const fromRoot = await harness.call("grep", { pattern: "needle" })
+    expect(fromRoot).toContain(join(root, "top.txt"))
+    expect(fromRoot).not.toContain("logs/")
+
+    // With `path` the directory is the search root: the parent `logs/` and `*.skip`
+    // rules do not reach it, while a `.gitignore` found inside the root still applies.
+    const grepped = await harness.call("grep", { pattern: "needle", path: "logs" })
+    expect(grepped).toContain(join(root, "logs/a.txt"))
+    expect(grepped).toContain(join(root, "logs/b.skip"))
+    expect(grepped).toContain(join(root, "logs/plain/c.txt"))
+    expect(grepped).not.toContain("junk.txt")
+    expect(grepped).not.toContain(join(root, "top.txt"))
+
+    const globbed = resultPaths(await harness.call("glob", { pattern: "**/*", path: join(root, "logs") }))
+    expect(globbed.sort()).toEqual(
+      [".gitignore", "a.txt", "b.skip", join("plain", "c.txt")].map((entry) => join(root, "logs", entry)).sort(),
+    )
+
+    // A plain directory under the ignored path is ignored by git the same way.
+    const nested = await harness.call("grep", { pattern: "needle", path: join("logs", "plain") })
+    expect(nested).toContain(join(root, "logs/plain/c.txt"))
+  })
+
+  it("#given a git work tree with files named like ignored directories #when glob runs #then only real directories are pruned", async () => {
+    const root = await makeTempRoot()
+    await writeTree(root, { build: "x\n", "src/dist": "x\n", "out/skip.ts": "x\n" })
+    await gitInit(root)
+    const harness = await createHarness(root)
+
+    expect(resultPaths(await harness.call("glob", { pattern: "**/*" })).sort()).toEqual([
+      join(root, "build"),
+      join(root, "src/dist"),
+    ])
   })
 })
 
