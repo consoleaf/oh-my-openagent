@@ -9,9 +9,11 @@ import { IdleInjectionCoordinator } from "../../../extension/idle-injection-coor
 import { createMemoryIdentityContext, type MemoryIdentityContext } from "../context"
 import { createMemoryBinding } from "../binding"
 import { createKibitzerDelivery } from "./delivery"
+import { awaitWithinTestBudget } from "../../../../../../test-support/test-deadline"
 
 const SESSION_ID = "delivery-session"
 const NUDGE: RecallNudge = { path: "reference/rollouts.md", hint: "Drain nodes before rollout." }
+const CHECKLIST: RecallNudge = { path: "notes/checklist.md", hint: "Check the deployment." }
 const tempDirs: string[] = []
 
 afterEach(async () => {
@@ -213,5 +215,75 @@ describe("createKibitzerDelivery", () => {
     expect(delivery.drainForPrompt(SESSION_ID, f.context)).toEqual([NUDGE])
     expect(delivery.drainForPrompt(SESSION_ID, f.context)).toEqual([])
     expect(coordinator.pendingCount()).toBe(0)
+  })
+
+  test("#given two accepted nudges #when one idle flush delivers both #then the pending file is gone", async () => {
+    // given: both receipts of the flush run in one tick, each rewriting the file for its own path
+    const f = await fixture()
+    const receipts: string[] = []
+    let bothRecorded: (() => void) | undefined
+    const recorded = new Promise<void>((resolve) => {
+      bothRecorded = resolve
+    })
+    const coordinator = new IdleInjectionCoordinator(() => undefined)
+    const delivery = createKibitzerDelivery({
+      ledgerFor: () => f.ledger,
+      pendingFor: () => f.pending,
+      coordinator,
+      sendMessage: () => undefined,
+      appendEntry: (_type, data) => {
+        if (typeof data === "object" && data !== null && "via" in data) receipts.push(String(data.via))
+        if (receipts.length === 2) bothRecorded?.()
+      },
+    })
+    await delivery.accept(SESSION_ID, f.context, [NUDGE, CHECKLIST])
+
+    // when
+    coordinator.enqueue({ key: "task-completion:1", source: "task-completion", content: "done" })
+    coordinator.flushOnIdle()
+    await awaitWithinTestBudget(recorded, "both wake receipts")
+
+    // then: the next prompt drain finds nothing, so neither delivered nudge is injected a second time
+    expect(receipts).toEqual(["wake", "wake"])
+    await expect(f.pending.take(SESSION_ID)).resolves.toEqual([])
+  })
+
+  test("#given a remainder write that fails #when the sibling receipt is queued behind it #then its delete still runs", async () => {
+    // given: every write fails at the disk; the delete is what must not be skipped
+    const f = await fixture()
+    let deletes = 0
+    let receipts = 0
+    let bothRecorded: (() => void) | undefined
+    const recorded = new Promise<void>((resolve) => {
+      bothRecorded = resolve
+    })
+    const coordinator = new IdleInjectionCoordinator(() => undefined)
+    const delivery = createKibitzerDelivery({
+      ledgerFor: () => f.ledger,
+      pendingFor: () => ({
+        write: async () => {
+          throw new Error("disk")
+        },
+        delete: async () => {
+          deletes += 1
+        },
+      }),
+      coordinator,
+      sendMessage: () => undefined,
+      appendEntry: () => {
+        receipts += 1
+        if (receipts === 2) bothRecorded?.()
+      },
+    })
+    await delivery.accept(SESSION_ID, f.context, [NUDGE, CHECKLIST])
+    expect(deletes).toBe(0)
+
+    // when
+    coordinator.enqueue({ key: "task-completion:1", source: "task-completion", content: "done" })
+    coordinator.flushOnIdle()
+    await awaitWithinTestBudget(recorded, "both wake receipts")
+
+    // then: the delete queued behind the failed remainder write ran, so no file outlives the flush
+    expect(deletes).toBe(1)
   })
 })

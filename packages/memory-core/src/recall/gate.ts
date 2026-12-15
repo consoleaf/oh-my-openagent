@@ -143,6 +143,11 @@ export function validateNudges(nudges: readonly RecallNudge[], options: Validate
  * Pending nudge handoff store: one JSON file per session under the pending
  * directory. Writes are atomic .tmp -> rename at mode 0o600; reads fail closed
  * (missing, malformed, foreign session or expired yields no nudges).
+ *
+ * A write adds to the nudges the session still holds instead of replacing them:
+ * every wake hands over only its own batch, and a payload no turn has taken yet
+ * still carries what an earlier wake accepted. Duplicates are dropped by `path`
+ * and the first nudge written for a path is the one kept.
  */
 export class PendingNudges {
   private readonly dir: string
@@ -157,11 +162,19 @@ export class PendingNudges {
     const target = this.sessionFilePath(sessionId)
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
     await this.prune(target)
+    const merged = new Map<string, RecallNudge>()
+    for (const nudge of [...(await this.undelivered(sessionId, target)), ...nudges]) {
+      if (!merged.has(nudge.path)) merged.set(nudge.path, nudge)
+    }
     const payload: PendingNudgesFile = {
       version: PENDING_NUDGES_VERSION,
       sessionId,
       writtenAt: new Date().toISOString(),
-      nudges: nudges.map(({ path, hint, source }) => ({ path, hint, ...(source === undefined ? {} : { source }) })),
+      nudges: [...merged.values()].map(({ path, hint, source }) => ({
+        path,
+        hint,
+        ...(source === undefined ? {} : { source }),
+      })),
     }
     const temporary = `${target}.tmp-${process.pid}`
     await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
@@ -219,6 +232,26 @@ export class PendingNudges {
 
   private sessionFilePath(sessionId: string): string {
     return join(this.dir, `${sanitizeSessionFilename(sessionId)}.json`)
+  }
+
+  /**
+   * What the session already holds at `target`: the nudges of a payload `take` would still
+   * consume (well-formed, the session's own, not expired). Anything else there is junk this
+   * write replaces, never a carry-over: a sanitized-filename collision must not hand one
+   * session another session's nudges.
+   */
+  private async undelivered(sessionId: string, target: string): Promise<readonly RecallNudge[]> {
+    let raw: string
+    try {
+      raw = await readFile(target, "utf8")
+    } catch {
+      return []
+    }
+    const payload = parsePendingFile(raw)
+    if (payload === undefined || payload.sessionId !== sessionId) return []
+    const writtenAt = Date.parse(payload.writtenAt)
+    if (!Number.isFinite(writtenAt) || Date.now() - writtenAt > PENDING_TTL_MS) return []
+    return payload.nudges
   }
 
   /** Best-effort sweep of abandoned sibling payloads and .tmp-* orphans. */
