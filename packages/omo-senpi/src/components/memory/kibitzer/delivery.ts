@@ -51,6 +51,11 @@ export function createKibitzerDelivery(options: KibitzerDeliveryOptions): Kibitz
   // A steer only rides the current turn when that turn is executing tools: the host reads its steering queue after
   // every turn, so a steer queued once the final answer is streaming or streamed starts one more assistant turn.
   const toolsInFlight = new Map<string, Set<string>>()
+  // Per-session pending-file chains: one file, one operation at a time, in receipt order. A flush hands out every
+  // receipt of its batch in one tick, so without the chain the remainder write of one receipt races the delete of
+  // its sibling. The store merges that write into what is on disk, and once the delete has landed first the merged
+  // file carries the delivered path back for the next prompt drain to inject again.
+  const pendingWrites = new Map<string, Promise<void>>()
 
   function stateFor(sessionId: string): DeliveryState {
     const existing = sessions.get(sessionId)
@@ -222,13 +227,28 @@ export function createKibitzerDelivery(options: KibitzerDeliveryOptions): Kibitz
     if (state.nudges.size === 0) sessions.delete(sessionId)
   }
 
-  async function writePending(sessionId: string, context: MemoryIdentityContext, state: DeliveryState): Promise<void> {
-    const pending = options.pendingFor(context)
-    if (state.nudges.size === 0) {
-      await pending.delete(sessionId)
-      return
+  function writePending(sessionId: string, context: MemoryIdentityContext, state: DeliveryState): Promise<void> {
+    // Read now, not when the turn comes: a sibling receipt queued in the same tick has already emptied the
+    // shared state by then, and what this call still held is what must reach the file.
+    const held = [...state.nudges.values()]
+    const run = async (): Promise<void> => {
+      await pendingWrites.get(sessionId)
+      const pending = options.pendingFor(context)
+      if (held.length === 0) await pending.delete(sessionId)
+      else await pending.write(sessionId, held)
     }
-    await pending.write(sessionId, [...state.nudges.values()])
+    const result = run()
+    // The chain outlives a failed operation: its caller has reported it, and the sibling delete queued behind a
+    // failed remainder write must still run.
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    pendingWrites.set(sessionId, settled)
+    void settled.then(() => {
+      if (pendingWrites.get(sessionId) === settled) pendingWrites.delete(sessionId)
+    })
+    return result
   }
 
   function warn(message: string, details: unknown): void {
