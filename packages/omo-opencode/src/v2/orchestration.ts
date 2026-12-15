@@ -377,8 +377,11 @@ interface CancelResult {
 }
 
 /**
- * Cancels a single background task. Interrupts the child session when it is
- * running, then records the task as `cancelled` (parity: V1 `cancelTask`).
+ * Cancels a single background task, interrupting the child session when it is
+ * running (parity: V1 `cancelTask`). The task is recorded as `cancelled`
+ * before the interrupt is awaited, so the event loop ignores the child's own
+ * `session.execution.interrupted` frame instead of telling the parent a task
+ * failed when the parent asked for the cancel.
  */
 async function cancelBackgroundTask(
   client: OpenCodeClient,
@@ -392,7 +395,9 @@ Only running or pending tasks can be cancelled.`
   }
 
   const originalStatus = task.status
-  if (task.status === "running" && task.sessionId) {
+  task.status = "cancelled"
+  task.completedAt = Date.now()
+  if (originalStatus === "running" && task.sessionId) {
     try {
       await client.session.interrupt({ sessionID: task.sessionId })
     } catch (error) {
@@ -400,8 +405,6 @@ Only running or pending tasks can be cancelled.`
     }
   }
 
-  task.status = "cancelled"
-  task.completedAt = Date.now()
   recordActivity("task-cancelled", taskId)
   archiveBackgroundTask(task)
 
@@ -433,16 +436,17 @@ async function cancelAllBackgroundTasks(client: OpenCodeClient, parentSessionId:
 
   const cancelled: CancelResult[] = []
   for (const task of cancellable) {
-    if (task.status === "running" && task.sessionId) {
+    // Cancelled before the interrupt await for the same reason as `cancelBackgroundTask`.
+    const originalStatus = task.status
+    task.status = "cancelled"
+    task.completedAt = Date.now()
+    if (originalStatus === "running" && task.sessionId) {
       try {
         await client.session.interrupt({ sessionID: task.sessionId })
       } catch (error) {
         recordActivity("cancel-interrupt-error", `${task.id}:${String(error)}`)
       }
     }
-    const originalStatus = task.status
-    task.status = "cancelled"
-    task.completedAt = Date.now()
     archiveBackgroundTask(task)
     cancelled.push({
       id: task.id,

@@ -412,3 +412,78 @@ describe("orchestration — session-scoped background_cancel", () => {
     }
   })
 })
+
+type CancelInput = { taskId?: string; all?: boolean }
+type SyntheticCall = { sessionID: string; text: string; delivery?: string | null }
+
+/**
+ * Self-cancels a running child of `ses_parent_a`. The stub server pushes the
+ * child's `session.execution.interrupted` frame on `interrupt()` and holds the
+ * `interrupt()` response until the event loop has handled that frame.
+ */
+async function selfCancelWithInterruptFrameHandledFirst(
+  cancelInput: (taskId: string) => CancelInput,
+): Promise<{ syntheticCalls: SyntheticCall[]; interruptHandshakes: number; finalStatus: string | undefined }> {
+  const feed = createEventFeed()
+  const syntheticCalls: SyntheticCall[] = []
+  let interruptHandshakes = 0
+  const client = {
+    event: { subscribe: () => feed.stream },
+    session: {
+      create: async () => ({ id: "ses_child_self_cancel" }),
+      prompt: async () => ({}),
+      interrupt: async (input: { sessionID: string }) => {
+        feed.push({ type: "session.execution.interrupted", data: { sessionID: input.sessionID } } as OpenCodeEvent)
+        await feed.waitForPulls(1)
+        // The event loop pulls the next frame only after handling this one, so a second pull proves the interrupt frame was handled.
+        feed.push({ type: "session.execution.started", data: { sessionID: "ses_sentinel" } } as OpenCodeEvent)
+        await feed.waitForPulls(2)
+        interruptHandshakes += 1
+        return { interrupted: true }
+      },
+      synthetic: async (input: SyntheticCall) => {
+        syntheticCalls.push(input)
+        return { id: "msg_syn_self_cancel" }
+      },
+    },
+  } as unknown as OpenCodeClient
+  const { tools, dispose } = await setupOrchestration(client)
+  try {
+    const backgroundTask = tools.get("background_task")
+    const backgroundCancel = tools.get("background_cancel")
+    if (!backgroundTask || !backgroundCancel) throw new Error("background tools were not registered")
+    const launched = await backgroundTask.execute(
+      { description: "self cancelled child", prompt: "do work", agent: "build" },
+      { sessionID: "ses_parent_a" },
+    )
+    const taskId = extractTaskId(launched.content)
+    await backgroundCancel.execute(cancelInput(taskId), { sessionID: "ses_parent_a" })
+    return { syntheticCalls, interruptHandshakes, finalStatus: getRegisteredBackgroundTask(taskId)?.status }
+  } finally {
+    await dispose()
+  }
+}
+
+describe("orchestration - self-cancelled tasks", () => {
+  it("all=true: sends no parent notification when the interrupt frame is handled before interrupt() resolves", async () => {
+    // given a running child whose session.execution.interrupted frame is handled before interrupt() responds
+    // when the parent cancels its own task with all=true
+    const result = await selfCancelWithInterruptFrameHandledFirst(() => ({ all: true }))
+
+    // then the interrupt frame was handled first, yet the parent is not told a task failed
+    expect(result.interruptHandshakes).toBe(1)
+    expect(result.syntheticCalls.map((call) => call.text)).toEqual([])
+    expect(result.finalStatus).toBe("cancelled")
+  })
+
+  it("taskId: sends no parent notification when the interrupt frame is handled before interrupt() resolves", async () => {
+    // given a running child whose session.execution.interrupted frame is handled before interrupt() responds
+    // when the parent cancels its own task by taskId
+    const result = await selfCancelWithInterruptFrameHandledFirst((taskId) => ({ taskId }))
+
+    // then the interrupt frame was handled first, yet the parent is not told a task failed
+    expect(result.interruptHandshakes).toBe(1)
+    expect(result.syntheticCalls.map((call) => call.text)).toEqual([])
+    expect(result.finalStatus).toBe("cancelled")
+  })
+})
