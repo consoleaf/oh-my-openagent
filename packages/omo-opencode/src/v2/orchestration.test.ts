@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it } from "bun:test"
-import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { OpenCodeClient, OpenCodeEvent, SessionMessageInfo } from "@opencode/client"
 import {
   archiveBackgroundTask,
   cancelBackgroundTask,
@@ -8,6 +11,7 @@ import {
   getRegisteredBackgroundTask,
   listDescendantTasks,
   newTaskId,
+  registerOrchestration,
   rememberBackgroundTask,
   type BackgroundTask,
 } from "./orchestration"
@@ -62,9 +66,29 @@ function stubClientWithInterrupt(): OpenCodeClient {
   } as unknown as OpenCodeClient
 }
 
-afterEach(() => {
-  for (const id of ["bg_test0001", "bg_test0002", "bg_test0003"]) {
+const createdTaskIds = new Set<string>()
+let isolatedStateHome: string | undefined
+let previousStateHome: string | undefined
+
+beforeEach(async () => {
+  previousStateHome = process.env.XDG_STATE_HOME
+  isolatedStateHome = await mkdtemp(join(tmpdir(), "omo-orch-state-"))
+  process.env.XDG_STATE_HOME = isolatedStateHome
+})
+
+afterEach(async () => {
+  for (const id of ["bg_test0001", "bg_test0002", "bg_test0003", ...createdTaskIds]) {
     forgetBackgroundTask(id)
+  }
+  createdTaskIds.clear()
+  if (previousStateHome === undefined) {
+    delete process.env.XDG_STATE_HOME
+  } else {
+    process.env.XDG_STATE_HOME = previousStateHome
+  }
+  if (isolatedStateHome) {
+    await rm(isolatedStateHome, { recursive: true, force: true })
+    isolatedStateHome = undefined
   }
 })
 
@@ -158,5 +182,233 @@ describe("orchestration — cancel", () => {
     rememberBackgroundTask(task)
     const output = await cancelBackgroundTask(stubClientWithInterrupt(), "bg_test0003")
     expect(output).toContain("Cannot cancel task")
+  })
+})
+
+type ToolExecuteContext = { readonly sessionID: string }
+type RegisteredTool = {
+  readonly name: string
+  readonly execute: (
+    input: { description: string; prompt: string; agent: string } | { taskId?: string; all?: boolean },
+    context: ToolExecuteContext,
+  ) => Promise<{ content: string }>
+}
+
+function createEventFeed() {
+  const queue: OpenCodeEvent[] = []
+  let wake: (() => void) | undefined
+  let pulled: (() => void) | undefined
+  let pullCount = 0
+  return {
+    push(event: OpenCodeEvent) {
+      queue.push(event)
+      wake?.()
+      wake = undefined
+    },
+    async waitForPulls(count: number): Promise<void> {
+      if (pullCount >= count) return
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`waited 2s for event loop pull #${count}`)), 2000)
+        pulled = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    },
+    stream: {
+      async *[Symbol.asyncIterator](): AsyncGenerator<OpenCodeEvent> {
+        while (true) {
+          if (queue.length === 0) {
+            await new Promise<void>((resolve) => {
+              wake = resolve
+            })
+          }
+          const next = queue.shift()
+          if (next) {
+            pullCount += 1
+            pulled?.()
+            pulled = undefined
+            yield next
+          }
+        }
+      },
+    },
+  }
+}
+
+function waitForSignal(fire: (cb: () => void) => void, label: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`waited 2s for ${label}, never fired`)), 2000)
+    fire(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+async function setupOrchestration(client: OpenCodeClient) {
+  const tools = new Map<string, RegisteredTool>()
+  const ctx = {
+    location: { directory: "/tmp/omo-orch-test" },
+    tool: {
+      transform: async (update: (editor: { add: (tool: RegisteredTool) => void }) => void) => {
+        update({ add: (tool) => tools.set(tool.name, tool) })
+        return { dispose: async () => {} }
+      },
+    },
+    rpc: {
+      register: async () => ({ dispose: async () => {} }),
+    },
+  } as unknown as Parameters<typeof registerOrchestration>[0]
+  const dispose = await registerOrchestration(ctx, { client })
+  return { tools, dispose }
+}
+
+function extractTaskId(content: string): string {
+  const match = /Task ID: (bg_[0-9a-f]{8})/.exec(content)
+  if (!match?.[1]) throw new Error(`missing task id in launch output: ${content}`)
+  createdTaskIds.add(match[1])
+  return match[1]
+}
+
+describe("orchestration — parent completion notifications", () => {
+  it("enqueues exactly one synthetic notification to the launching parentSessionId on terminal events", async () => {
+    // given a launched background task owned by ses_parent_a
+    const feed = createEventFeed()
+    const syntheticCalls: Array<{ sessionID: string; text: string; delivery?: string | null }> = []
+    let notifySynthetic: (() => void) | undefined
+    const client = {
+      event: { subscribe: () => feed.stream },
+      session: {
+        create: async () => ({ id: "ses_child_notify" }),
+        prompt: async () => ({}),
+        synthetic: async (input: { sessionID: string; text: string; delivery?: string | null }) => {
+          syntheticCalls.push(input)
+          notifySynthetic?.()
+          return { id: "msg_syn_1" }
+        },
+      },
+    } as unknown as OpenCodeClient
+    const { tools, dispose } = await setupOrchestration(client)
+    try {
+      const backgroundTask = tools.get("background_task")
+      if (!backgroundTask) throw new Error("background_task was not registered")
+      const launched = await backgroundTask.execute(
+        { description: "notify child", prompt: "do work", agent: "build" },
+        { sessionID: "ses_parent_a" },
+      )
+      const taskId = extractTaskId(launched.content)
+
+      // when the child session emits duplicate terminal events
+      const notified = waitForSignal((cb) => (notifySynthetic = cb), "parent synthetic notification")
+      feed.push({ type: "session.execution.succeeded", data: { sessionID: "ses_child_notify" } } as OpenCodeEvent)
+      feed.push({ type: "session.execution.succeeded", data: { sessionID: "ses_child_notify" } } as OpenCodeEvent)
+      await notified
+      await feed.waitForPulls(3)
+
+      // then the parent receives exactly one queued <system-reminder> notification
+      expect(syntheticCalls).toHaveLength(1)
+      expect(syntheticCalls[0]?.sessionID).toBe("ses_parent_a")
+      expect(syntheticCalls[0]?.delivery).toBe("queue")
+      expect(syntheticCalls[0]?.text).toContain("<system-reminder>")
+      expect(syntheticCalls[0]?.text).toContain("[BACKGROUND TASK COMPLETED]")
+      expect(syntheticCalls[0]?.text).toContain(taskId)
+      expect(getRegisteredBackgroundTask(taskId)?.status).toBe("completed")
+    } finally {
+      await dispose()
+    }
+  })
+
+  it("notifies the launching parentSessionId when the child execution fails", async () => {
+    // given a launched background task owned by ses_parent_a
+    const feed = createEventFeed()
+    const syntheticCalls: Array<{ sessionID: string; text: string }> = []
+    let notifySynthetic: (() => void) | undefined
+    const client = {
+      event: { subscribe: () => feed.stream },
+      session: {
+        create: async () => ({ id: "ses_child_fail" }),
+        prompt: async () => ({}),
+        synthetic: async (input: { sessionID: string; text: string }) => {
+          syntheticCalls.push(input)
+          notifySynthetic?.()
+          return { id: "msg_syn_2" }
+        },
+      },
+    } as unknown as OpenCodeClient
+    const { tools, dispose } = await setupOrchestration(client)
+    try {
+      const backgroundTask = tools.get("background_task")
+      if (!backgroundTask) throw new Error("background_task was not registered")
+      const launched = await backgroundTask.execute(
+        { description: "failing child", prompt: "do work", agent: "build" },
+        { sessionID: "ses_parent_a" },
+      )
+      const taskId = extractTaskId(launched.content)
+
+      // when the child session fails
+      const notified = waitForSignal((cb) => (notifySynthetic = cb), "failure synthetic notification")
+      feed.push({ type: "session.execution.failed", data: { sessionID: "ses_child_fail" } } as OpenCodeEvent)
+      await notified
+
+      // then the parent is notified of the failure
+      expect(syntheticCalls).toHaveLength(1)
+      expect(syntheticCalls[0]?.sessionID).toBe("ses_parent_a")
+      expect(syntheticCalls[0]?.text).toContain("FAILED")
+      expect(syntheticCalls[0]?.text).toContain(taskId)
+      expect(getRegisteredBackgroundTask(taskId)?.status).toBe("error")
+    } finally {
+      await dispose()
+    }
+  })
+})
+
+describe("orchestration — session-scoped background_cancel", () => {
+  it("never interrupts another session's tasks when called with all=true", async () => {
+    // given running background tasks launched from session A and session B
+    const feed = createEventFeed()
+    const interrupted: string[] = []
+    let nextSession = 0
+    const client = {
+      event: { subscribe: () => feed.stream },
+      session: {
+        create: async () => ({ id: `ses_child_${++nextSession}` }),
+        prompt: async () => ({}),
+        interrupt: async (input: { sessionID: string }) => {
+          interrupted.push(input.sessionID)
+          return { interrupted: true }
+        },
+        synthetic: async () => ({ id: "msg_syn_unused" }),
+      },
+    } as unknown as OpenCodeClient
+    const { tools, dispose } = await setupOrchestration(client)
+    try {
+      const backgroundTask = tools.get("background_task")
+      const backgroundCancel = tools.get("background_cancel")
+      if (!backgroundTask || !backgroundCancel) throw new Error("background tools were not registered")
+      const launchA = await backgroundTask.execute(
+        { description: "task A", prompt: "work A", agent: "build" },
+        { sessionID: "ses_parent_a" },
+      )
+      const launchB = await backgroundTask.execute(
+        { description: "task B", prompt: "work B", agent: "build" },
+        { sessionID: "ses_parent_b" },
+      )
+      const taskA = extractTaskId(launchA.content)
+      const taskB = extractTaskId(launchB.content)
+
+      // when session A cancels all of its background tasks
+      const result = await backgroundCancel.execute({ all: true }, { sessionID: "ses_parent_a" })
+
+      // then only session A's child is interrupted; session B's task keeps running
+      expect(interrupted).toContain("ses_child_1")
+      expect(interrupted).not.toContain("ses_child_2")
+      expect(getRegisteredBackgroundTask(taskA)?.status).toBe("cancelled")
+      expect(getRegisteredBackgroundTask(taskB)?.status).toBe("running")
+      expect(result.content).toContain(taskA)
+      expect(result.content).not.toContain(taskB)
+    } finally {
+      await dispose()
+    }
   })
 })
