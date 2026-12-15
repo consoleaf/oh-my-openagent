@@ -36,7 +36,10 @@ interface FakeSession {
   api: V2KibitzerSessionApi
   calls: Array<{ method: string; input?: unknown }>
   resolveWait(): void
-  /** Resolves once a wake is parked in `wait`, i.e. the wake is running and its child was prompted. */
+  /**
+   * Resolves once a wake is parked in `wait`, i.e. the wake is running and its child was prompted.
+   * Rejects after 5s when none parked, so a wake that never started fails by name.
+   */
   nextWait(): Promise<void>
   /** The child session id the most recent `create` returned. */
   lastChild(): string
@@ -95,7 +98,14 @@ function fakeSession(behavior: FakeSessionBehavior): FakeSession {
     api,
     calls,
     resolveWait: () => resolveWait?.(),
-    nextWait: () => new Promise<void>((resolve) => waitWaiters.push(resolve)),
+    nextWait: () =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("no wake parked in wait within 5000ms")), 5000)
+        waitWaiters.push(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+      }),
     lastChild: () => `child-${childCounter}`,
   }
 }
@@ -158,7 +168,8 @@ function fixture(behavior: SidecarFixtureBehavior = {}): SidecarFixture {
       for: (sessionId) => offeredStore.get(sessionId) ?? new Set<string>(),
       delete: (sessionId, path) => offeredStore.get(sessionId)?.delete(path),
     },
-    cooldown,
+    // Only "ses_parent" offers here, so this one cooldown stands in for the collector's per-session map.
+    cooldown: { charge: () => cooldown.charge() },
   })
   const tools = sidecarTools(root, { lsTreeBlobs: async () => [] } as unknown as GitMemoryRepo, lifecycle)
   return {
@@ -354,11 +365,35 @@ describe("a sidecar offer that runs no wake", () => {
     expect(methodsOf(f.fake).filter((m) => m === "create").length).toBe(created)
     expect(offered(f)).toEqual([tidepool.path])
   })
+
+  test("hands back the candidates offered after the sidecar was shut down", async () => {
+    const f = fixture()
+    // given: the sidecar delivered one wake, so it sits idle without a child and keeps the delivered candidate offered
+    f.offeredStore.set("ses_parent", new Set([tidepool.path]))
+    const first = f.offer(streamWithPrompt("first probe"), [tidepool])
+    await f.fake.nextWait()
+    const recorded = await f.nudge.execute(
+      { path: tidepool.path, hint: "the note records the tidepool feeding schedule" },
+      { sessionID: "child-1" },
+    )
+    expect(recorded.content).toContain("Nudge recorded")
+    f.fake.resolveWait()
+    await first
+    expect(f.lifecycle.runtimeFor("child-1")).toBeUndefined()
+    // when: the plugin shuts the lifecycle down, and a trigger already in flight offers to the disposed sidecar
+    const shutdown = f.lifecycle.shutdown()
+    f.offeredStore.get("ses_parent")?.add(harbor.path)
+    await f.offer(streamWithPrompt("too late"), [harbor])
+    await shutdown
+    // then: no wake ran for it, and only the delivered candidate stays offered
+    expect(methodsOf(f.fake).filter((m) => m === "create").length).toBe(1)
+    expect(offered(f)).toEqual([tidepool.path])
+  })
 })
 
 /**
- * The recall collector and the lifecycle wired the way memory/index.ts composes them: one offered
- * pool (offeredFor / unoffer) and one accepted-nudge cooldown.
+ * The recall collector and the lifecycle wired the way memory/index.ts composes them: the per-session
+ * offered pool (offeredFor / unoffer) and the per-session accepted-nudge cooldown (cooldownFor).
  */
 interface WiredFixture {
   collector: V2RecallCollector
@@ -366,12 +401,17 @@ interface WiredFixture {
   behavior: FakeSessionBehavior
   /** The lifecycle's clock; advance it to leave a backoff window without sleeping. */
   clock: { now: number }
-  collect(userText: string): Promise<V2RecallOutcome>
-  /** memory/index.ts: hand a waking decision's candidates to the sidecar. Fails the test when it did not wake. */
+  /** Collects for `sessionId`, "ses_parent" by default. */
+  collect(userText: string, sessionId?: string): Promise<V2RecallOutcome>
+  /**
+   * memory/index.ts: hand a waking decision's candidates to the sidecar of the session they were
+   * collected for. Fails the test when it did not wake.
+   */
   offer(outcome: V2RecallOutcome, stream: KibitzerEventStream): Promise<void>
   writeNote(path: string, body: string): Promise<void>
   nudge(path: string, hint: string): Promise<{ content: string }>
-  pendingPaths(): Promise<string[]>
+  /** Pending nudge paths of `sessionId`, "ses_parent" by default; reading them drains the file. */
+  pendingPaths(sessionId?: string): Promise<string[]>
 }
 
 async function wiredFixture(behavior: FakeSessionBehavior = {}): Promise<WiredFixture> {
@@ -401,7 +441,9 @@ async function wiredFixture(behavior: FakeSessionBehavior = {}): Promise<WiredFi
       for: (sessionId) => collector.offeredFor(sessionId),
       delete: (sessionId, path) => collector.unoffer(sessionId, path),
     },
-    cooldown: collector.cooldown,
+    cooldown: {
+      charge: (sessionId) => collector.cooldownFor(sessionId).charge(),
+    },
   })
   const tools = sidecarTools(root, engine.repo, lifecycle)
   const nudge = tools[4] as unknown as SidecarFixture["nudge"]
@@ -410,9 +452,9 @@ async function wiredFixture(behavior: FakeSessionBehavior = {}): Promise<WiredFi
     fake,
     behavior,
     clock,
-    async collect(userText) {
+    async collect(userText, sessionId = "ses_parent") {
       const outcome = await collector.collect("prompt", {
-        sessionId: "ses_parent",
+        sessionId,
         userTexts: [userText],
         toolTexts: [],
         entries: [],
@@ -426,7 +468,7 @@ async function wiredFixture(behavior: FakeSessionBehavior = {}): Promise<WiredFi
         throw new Error(`expected a wake decision, got ${JSON.stringify(decision)}`)
       }
       await lifecycle.offer({
-        sessionId: "ses_parent",
+        sessionId: collected.sessionId,
         candidates: decision.candidates,
         surfaced: collected.surfaced,
         maxItems: collected.maxItems,
@@ -441,7 +483,7 @@ async function wiredFixture(behavior: FakeSessionBehavior = {}): Promise<WiredFi
       await engine.repo.commitWrite([path], `test: add ${path}`, engine.author)
     },
     nudge: (path, hint) => nudge.execute({ path, hint }, { sessionID: fake.lastChild() }),
-    pendingPaths: async () => (await pending.take("ses_parent")).map((entry) => entry.path),
+    pendingPaths: async (sessionId = "ses_parent") => (await pending.take(sessionId)).map((entry) => entry.path),
   }
 }
 
@@ -512,7 +554,7 @@ describe("the recall collector with the kibitzer lifecycle", () => {
     await f.fake.nextWait()
     f.fake.resolveWait()
     await silent
-    expect(f.collector.cooldown.charges()).toBe(0)
+    expect(f.collector.cooldownFor("ses_parent").charges()).toBe(0)
     await f.writeNote("notes/tidepool.md", "The tidepool octopus rearranges the shells quietly.")
     await deliverWake(
       f,
@@ -520,12 +562,41 @@ describe("the recall collector with the kibitzer lifecycle", () => {
       "notes/tidepool.md",
       "the note records the tidepool feeding schedule",
     )
-    expect(f.collector.cooldown.charges()).toBe(1)
+    expect(f.collector.cooldownFor("ses_parent").charges()).toBe(1)
     await f.writeNote("notes/ferry.md", "The night ferry to the mainland departs at dawn.")
     await deliverWake(f, await f.collect(ferry), "notes/ferry.md", "the note records the night ferry departure time")
-    expect(f.collector.cooldown.charges()).toBe(2)
+    expect(f.collector.cooldownFor("ses_parent").charges()).toBe(2)
     // then: the next fresh candidate is throttled until the ten-minute window slides
     await f.writeNote("notes/glacier.md", "The glacier ice folds blue light into its deepest layers.")
     expect((await f.collect(glacier)).decision).toEqual({ wake: false, reason: "cooldown" })
+  })
+
+  test("the cooldown is charged per session: two delivering wakes in one session leave another unthrottled", async () => {
+    const f = await wiredFixture()
+    await f.writeNote("notes/lighthouse.md", "The lighthouse keeper trims the beacon wick after dusk.")
+    await f.writeNote("notes/tidepool.md", "The tidepool octopus rearranges the shells quietly.")
+    // given: the first session spent both of its delivering wakes
+    await deliverWake(
+      f,
+      await f.collect(lighthouse, "ses_one"),
+      "notes/lighthouse.md",
+      "the note records the lighthouse keeper's dusk routine",
+    )
+    await deliverWake(
+      f,
+      await f.collect(tidepool, "ses_one"),
+      "notes/tidepool.md",
+      "the note records the tidepool feeding schedule",
+    )
+    // when: a second session, which has delivered nothing, collects a fresh candidate
+    const theirs = await f.collect(lighthouse, "ses_two")
+    // then: the first session's charges do not throttle it, and its wake delivers
+    expect(theirs.decision.wake).toBe(true)
+    expect(pathsOf(theirs)).toEqual(["notes/lighthouse.md"])
+    await deliverWake(f, theirs, "notes/lighthouse.md", "the note records the lighthouse keeper's dusk routine")
+    expect(await f.pendingPaths("ses_two")).toEqual(["notes/lighthouse.md"])
+    // and that charge landed on the second session's cooldown alone
+    expect(f.collector.cooldownFor("ses_one").charges()).toBe(2)
+    expect(f.collector.cooldownFor("ses_two").charges()).toBe(1)
   })
 })

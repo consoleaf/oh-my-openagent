@@ -174,7 +174,9 @@ export async function registerMemory(ctx: PluginContext): Promise<MemoryPluginSt
           for: (sessionId) => collector.offeredFor(sessionId),
           delete: (sessionId, path) => collector.unoffer(sessionId, path),
         },
-        cooldown: collector.cooldown,
+        cooldown: {
+          charge: (sessionId) => collector.cooldownFor(sessionId).charge(),
+        },
       })
       kibitzerLifecycle = lifecycle
       return lifecycle

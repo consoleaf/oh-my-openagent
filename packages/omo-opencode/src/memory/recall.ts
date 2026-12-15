@@ -106,16 +106,20 @@ export interface V2RecallCollector {
   offeredFor(sessionId: string): ReadonlySet<string>
   /** A wake judged nothing (it failed, never ran, or hit its deadline): the candidate returns to the offered pool. */
   unoffer(sessionId: string, path: string): void
-  /** The accepted-nudge cooldown, charged by the delivery half when a wake actually delivered. */
-  readonly cooldown: AcceptedNudgeCooldown
+  /**
+   * The session's accepted-nudge cooldown, charged by the delivery half when a wake actually
+   * delivered. One per session, like the offered pool: the budget is two delivering wakes per ten
+   * minutes per main session.
+   */
+  cooldownFor(sessionId: string): AcceptedNudgeCooldown
   dispose(): void
 }
 
 export function createV2RecallCollector(deps: V2RecallCollectDeps): V2RecallCollector {
   const corpusCache = deps.corpusCache ?? new RecallCorpusCache({ shared: true })
   const mentionIndex = deps.mentionIndex ?? createTranscriptMentionIndex()
-  const cooldown = createAcceptedNudgeCooldown()
   const offeredBySession = new Map<string, Set<string>>()
+  const cooldownBySession = new Map<string, AcceptedNudgeCooldown>()
 
   async function collect(
     trigger: V2RecallTrigger,
@@ -156,7 +160,7 @@ export function createV2RecallCollector(deps: V2RecallCollectDeps): V2RecallColl
         offered,
         surfaced,
         maxItems: deps.options.maxItems,
-        cooldown,
+        cooldown: cooldownFor(texts.sessionId),
       })
       if (decision.wake) {
         for (const candidate of decision.candidates) offered.add(candidate.path)
@@ -188,13 +192,23 @@ export function createV2RecallCollector(deps: V2RecallCollectDeps): V2RecallColl
     offeredBySession.get(sessionId)?.delete(path)
   }
 
+  function cooldownFor(sessionId: string): AcceptedNudgeCooldown {
+    let cooldown = cooldownBySession.get(sessionId)
+    if (cooldown === undefined) {
+      cooldown = createAcceptedNudgeCooldown()
+      cooldownBySession.set(sessionId, cooldown)
+    }
+    return cooldown
+  }
+
   return {
     collect,
     offeredFor,
     unoffer,
-    cooldown,
+    cooldownFor,
     dispose() {
       offeredBySession.clear()
+      cooldownBySession.clear()
     },
   }
 }

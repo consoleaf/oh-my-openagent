@@ -32,7 +32,7 @@ import {
   type KibitzerSidecarDigest,
   type KibitzerSidecarEvent,
 } from "./prompt"
-import { backoffDelayMs, type AcceptedNudgeCooldown } from "./wake-policy"
+import { backoffDelayMs } from "./wake-policy"
 import { createWakeToolBudget, type WakeToolBudget } from "./tools/budget"
 
 /** `memory.recall.tool_budget`: tool calls one wake may spend. */
@@ -142,8 +142,11 @@ export function createV2KibitzerLifecycle(
       for(sessionId: string): ReadonlySet<string>
       delete(sessionId: string, path: string): void
     }
-    /** The main session's accepted-nudge cooldown, charged once per wake that delivered a nudge. */
-    cooldown: Pick<AcceptedNudgeCooldown, "charge">
+    /**
+     * Charges a main session's accepted-nudge cooldown, once per wake that delivered a nudge.
+     * Keyed by session: the budget is per main session, never one pool for every session in the host.
+     */
+    cooldown: { charge(sessionId: string): void }
   },
 ): V2KibitzerLifecycle {
   const sidecars = new Map<string, V2KibitzerSidecar & { state(): SidecarState }>()
@@ -193,7 +196,7 @@ function createSidecar(
     deliveries: V2KibitzerDeliveries
     options: V2KibitzerSidecarOptions
     offered: { for(sessionId: string): ReadonlySet<string>; delete(sessionId: string, path: string): void }
-    cooldown: Pick<AcceptedNudgeCooldown, "charge">
+    cooldown: { charge(sessionId: string): void }
   },
   runtimes: Map<string, V2KibitzerWakeRuntime>,
   childSessions: Set<string>,
@@ -211,9 +214,10 @@ function createSidecar(
   const sidecar: V2KibitzerSidecar & { state(): SidecarState } = {
     sessionId: parentSessionId,
     async offer(input) {
-      if (state.state === "disposed") return
       // The early returns below run no wake, so nothing judges their candidates: hand them back to
-      // the offered pool, or the collector would never offer them to a wake again.
+      // the offered pool, or the collector would never offer them to a wake again. That includes a
+      // sidecar the plugin already shut down while this trigger was in flight.
+      if (state.state === "disposed") return unoffer(input.candidates)
       if (state.state === "backoff") {
         if (now() < state.backoffUntil) return unoffer(input.candidates)
         state.state = "idle"
@@ -392,8 +396,8 @@ function createSidecar(
     if (validated.length > 0) {
       deps.deliveries.ledger.markSurfaced(parentSessionId, validated.map((nudge) => ({ path: nudge.path, hash: "kibitzer-gate" })))
       await deps.deliveries.pending.write(parentSessionId, validated)
-      // One delivering wake spends one of the session's accepted-nudge wakes; empty wakes are free.
-      deps.cooldown.charge()
+      // One delivering wake spends one of this session's accepted-nudge wakes; empty wakes are free.
+      deps.cooldown.charge(parentSessionId)
     }
     try {
       await deps.session.remove({ sessionID: childId })
