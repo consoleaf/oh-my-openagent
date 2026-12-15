@@ -26,7 +26,9 @@ export interface KibitzerReadToolInput {
   readonly runtimeFor: (sessionID: string) => V2KibitzerWakeRuntime | undefined
 }
 
-export function createKibitzerReadTool(input: KibitzerReadToolInput): V2KibitzerTool<{ path: string; offset?: number; limit?: number }> {
+export function createKibitzerReadTool(
+  input: KibitzerReadToolInput,
+): V2KibitzerTool<{ path: string; offset?: number; limit?: number }> {
   return {
     name: KIBITZER_READ_TOOL_NAME,
     description: `Read a workspace file (bounded to ${input.caps.readChars} characters; secrets are redacted).`,
@@ -45,7 +47,8 @@ export function createKibitzerReadTool(input: KibitzerReadToolInput): V2Kibitzer
         } catch {
           return rejection("not_found", `"${boundedParams.path}" does not exist.`, boundedParams.path)
         }
-        if (!info.isFile()) return rejection("not_a_file", `"${boundedParams.path}" is not a regular file.`, boundedParams.path)
+        if (!info.isFile())
+          return rejection("not_a_file", `"${boundedParams.path}" is not a regular file.`, boundedParams.path)
         const content = await readFile(resolved.path, "utf8")
         return okText(boundedText(sliceLines(content, boundedParams.offset, boundedParams.limit), input.caps.readChars))
       })(params, context.signal)

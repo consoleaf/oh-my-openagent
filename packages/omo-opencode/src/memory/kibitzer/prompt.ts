@@ -28,7 +28,12 @@ import {
   type KibitzerFieldCaps,
 } from "./prompt-blocks"
 
-export { KIBITZER_FIELD_CAPS, KIBITZER_SIDECAR_TOOL_NAMES, type KibitzerFieldCaps, type KibitzerSidecarToolName } from "./prompt-blocks"
+export {
+  KIBITZER_FIELD_CAPS,
+  KIBITZER_SIDECAR_TOOL_NAMES,
+  type KibitzerFieldCaps,
+  type KibitzerSidecarToolName,
+} from "./prompt-blocks"
 
 /** Newest events carried whole by one envelope; everything older belongs to the folded digest. */
 export const KIBITZER_EVENT_WINDOW = 20
@@ -154,7 +159,8 @@ function renderEvent(event: KibitzerSidecarEvent, caps: KibitzerFieldCaps): stri
     body.push(`<text>${escapeText(field(event.text, event.kind === "prompt" ? caps.prompt : caps.assistant))}</text>`)
   }
   if (event.args !== undefined) body.push(`<args>${escapeText(field(event.args, caps.toolArgs))}</args>`)
-  if (event.resultHead !== undefined) body.push(`<result>${escapeText(field(event.resultHead, caps.resultHead))}</result>`)
+  if (event.resultHead !== undefined)
+    body.push(`<result>${escapeText(field(event.resultHead, caps.resultHead))}</result>`)
   return [open, ...body, "</event>"].join("\n")
 }
 

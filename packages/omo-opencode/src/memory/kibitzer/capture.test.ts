@@ -39,7 +39,11 @@ function fakeHost(branches: Record<string, readonly unknown[]>): {
     after?: (event: V2ToolHookEvent) => void | Promise<void>
   } = {}
   const disposals: string[] = []
-  const registration = (name: string) => ({ dispose: async () => { disposals.push(name) } })
+  const registration = (name: string) => ({
+    dispose: async () => {
+      disposals.push(name)
+    },
+  })
   return {
     host: {
       session: {
@@ -50,7 +54,10 @@ function fakeHost(branches: Record<string, readonly unknown[]>): {
         context: async ({ sessionID }: { sessionID: string }) => branches[sessionID] ?? [],
       },
       tool: {
-        hook: async (name: "execute.before" | "execute.after", callback: (event: V2ToolHookEvent) => void | Promise<void>) => {
+        hook: async (
+          name: "execute.before" | "execute.after",
+          callback: (event: V2ToolHookEvent) => void | Promise<void>,
+        ) => {
           if (name === "execute.before") callbacks.before = callback
           else callbacks.after = callback
           return registration(name)
@@ -77,11 +84,23 @@ describe("memory event capture wiring", () => {
     try {
       await callbacks.prompt?.({ sessionID: bound, prompt: { text: "do the thing" } })
       await callbacks.before?.({ sessionID: bound, tool: "grep", id: "call_1", input: { pattern: "x" } })
-      await callbacks.after?.({ sessionID: bound, tool: "grep", id: "call_1", input: { pattern: "x" }, status: "completed", result: { content: "x: 1" } })
+      await callbacks.after?.({
+        sessionID: bound,
+        tool: "grep",
+        id: "call_1",
+        input: { pattern: "x" },
+        status: "completed",
+        result: { content: "x: 1" },
+      })
       await callbacks.prompt?.({ sessionID: foreign, prompt: { text: "other session" } })
 
       const stream = capture.streamFor(bound)
-      expect(stream?.peek().events.map((event) => event.kind)).toEqual(["assistant", "prompt", "tool_call", "tool_result"])
+      expect(stream?.peek().events.map((event) => event.kind)).toEqual([
+        "assistant",
+        "prompt",
+        "tool_call",
+        "tool_result",
+      ])
       expect(capture.streamFor(foreign)).toBeUndefined()
     } finally {
       await capture.dispose()
@@ -93,7 +112,15 @@ describe("memory event capture wiring", () => {
     const bound = "ses_bound"
     const { host, callbacks } = fakeHost({})
     const capture = await createMemoryEventCapture(
-      { ...host, session: { ...host.session, context: async () => { throw new Error("context read failed") } } },
+      {
+        ...host,
+        session: {
+          ...host.session,
+          context: async () => {
+            throw new Error("context read failed")
+          },
+        },
+      },
       { runtimeDirectory: root, isMemorySession: () => true },
     )
     try {
@@ -116,7 +143,14 @@ describe("memory event capture wiring", () => {
     })
     try {
       await callbacks.prompt?.({ sessionID: bound, prompt: { text: "debug me" } })
-      await callbacks.after?.({ sessionID: bound, tool: "bash", id: "call_1", input: {}, status: "error", error: { message: "boom" } })
+      await callbacks.after?.({
+        sessionID: bound,
+        tool: "bash",
+        id: "call_1",
+        input: {},
+        status: "error",
+        error: { message: "boom" },
+      })
       const debugPath = join(root, "recall", "debug", `${sanitizedSessionId(bound)}.ndjson`)
       expect(existsSync(debugPath)).toBe(true)
       const lines = readFileSync(debugPath, "utf8").trim().split("\n")

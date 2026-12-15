@@ -31,12 +31,7 @@ import type {
   SessionMessageUser,
   SessionStatus,
 } from "@opencode/client"
-import type {
-  DiscoverOptions,
-  Endpoint,
-  EnsureOptions,
-  StopOptions,
-} from "@opencode/client/service"
+import type { DiscoverOptions, Endpoint, EnsureOptions, StopOptions } from "@opencode/client/service"
 
 export type {
   AgentGetOutput,
@@ -49,19 +44,8 @@ export type {
   SessionMessageUser,
   SessionStatus,
 } from "@opencode/client"
-export type {
-  DiscoverOptions,
-  Endpoint,
-  EnsureOptions,
-  StopOptions,
-} from "@opencode/client/service"
-export {
-  V1_TO_V2_EVENT,
-  V2_EVENT_NAMES,
-  V2_EVENT_RPC_WILDCARD,
-  isV2EventName,
-  mapV1EventToV2,
-} from "./client-events"
+export type { DiscoverOptions, Endpoint, EnsureOptions, StopOptions } from "@opencode/client/service"
+export { V1_TO_V2_EVENT, V2_EVENT_NAMES, V2_EVENT_RPC_WILDCARD, isV2EventName, mapV1EventToV2 } from "./client-events"
 export type { V1EventName, V1ToV2EventEntry, V2EventName } from "./client-events"
 
 const DEFAULT_SERVICE_USERNAME = "opencode"
@@ -168,9 +152,7 @@ export type ServerConnection = {
  * // ... when done:
  * await conn.cleanup()
  */
-export async function createServerConnection(
-  options: ServerConnectionOptions,
-): Promise<ServerConnection> {
+export async function createServerConnection(options: ServerConnectionOptions): Promise<ServerConnection> {
   if (options.attach !== undefined) {
     const client = attachClient({ baseUrl: options.attach })
     return { client, url: options.attach, cleanup: async () => {} }
@@ -221,9 +203,6 @@ export type SubscribeOptions = {
  *   if (event.type === "session.idle") { ... }
  * }
  */
-export function subscribeEvents(
-  client: OpenCodeClient,
-  options?: SubscribeOptions,
-): AsyncIterable<OpenCodeEvent> {
+export function subscribeEvents(client: OpenCodeClient, options?: SubscribeOptions): AsyncIterable<OpenCodeEvent> {
   return client.event.subscribe(options)
 }

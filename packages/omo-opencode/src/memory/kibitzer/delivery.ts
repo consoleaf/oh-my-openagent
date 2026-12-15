@@ -52,32 +52,40 @@ function renderNudges(nudges: readonly RecallNudge[]): string {
 }
 
 export function createV2KibitzerDelivery(options: V2KibitzerDeliveryOptions): V2KibitzerDelivery {
+  const inFlight = new Set<string>()
+
   async function submit(sessionId: string): Promise<boolean> {
-    let nudges: RecallNudge[] | undefined
+    if (inFlight.has(sessionId)) return false
+    inFlight.add(sessionId)
     try {
-      nudges = await options.pending.take(sessionId)
-    } catch {
-      // A missing or unreadable pending file is the no-nudge case; fail-open.
-      return false
-    }
-    if (nudges === undefined || nudges.length === 0) return false
-    try {
-      await options.session.synthetic({
-        sessionID: sessionId,
-        text: renderNudges(nudges),
-        description: SYNTHETIC_DESCRIPTION,
-        delivery: "steer",
-      })
-      return true
-    } catch (error) {
-      // The take above consumed the file; put the nudges back so the next gate retries.
+      let nudges: RecallNudge[] | undefined
       try {
-        await options.pending.write(sessionId, nudges)
+        nudges = await options.pending.take(sessionId)
       } catch {
-        // Last resort loss; logged once with the submit failure.
+        // A missing or unreadable pending file is the no-nudge case; fail-open.
+        return false
       }
-      options.logger?.warn("kibitzer nudge delivery failed; nudges restored to pending", error)
-      return false
+      if (nudges === undefined || nudges.length === 0) return false
+      try {
+        await options.session.synthetic({
+          sessionID: sessionId,
+          text: renderNudges(nudges),
+          description: SYNTHETIC_DESCRIPTION,
+          delivery: "steer",
+        })
+        return true
+      } catch (error) {
+        // The take above consumed the file; put the nudges back so the next gate retries.
+        try {
+          await options.pending.write(sessionId, nudges)
+        } catch {
+          // Last resort loss; logged once with the submit failure.
+        }
+        options.logger?.warn("kibitzer nudge delivery failed; nudges restored to pending", error)
+        return false
+      }
+    } finally {
+      inFlight.delete(sessionId)
     }
   }
 

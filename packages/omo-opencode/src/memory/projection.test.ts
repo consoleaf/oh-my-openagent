@@ -46,7 +46,11 @@ async function commitForeignPersonaEdit(session: MemoryEngineSession, content: s
   await session.repo.commitWrite(["system/persona.md"], "foreign persona edit", session.author)
 }
 
-async function commitOwnSessionPersonaEdit(session: MemoryEngineSession, sessionId: string, content: string): Promise<void> {
+async function commitOwnSessionPersonaEdit(
+  session: MemoryEngineSession,
+  sessionId: string,
+  content: string,
+): Promise<void> {
   writeFileSync(join(session.repo.dir, "system", "persona.md"), content)
   await Bun.$`git -C ${session.repo.dir} add system/persona.md`
   await Bun.$`git -C ${session.repo.dir} commit -m "own-session edit" -m "${MEMORY_SESSION_TRAILER}: ${sessionId}"`

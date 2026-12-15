@@ -132,18 +132,16 @@ interface SidecarState {
   taskSummary?: string
 }
 
-export function createV2KibitzerLifecycle(
-  deps: {
-    session: V2KibitzerSessionApi
-    sessionDirectory: string
-    deliveries: V2KibitzerDeliveries
-    options: V2KibitzerSidecarOptions
-    offered: {
-      for(sessionId: string): ReadonlySet<string>
-      delete(sessionId: string, path: string): void
-    }
-  },
-): V2KibitzerLifecycle {
+export function createV2KibitzerLifecycle(deps: {
+  session: V2KibitzerSessionApi
+  sessionDirectory: string
+  deliveries: V2KibitzerDeliveries
+  options: V2KibitzerSidecarOptions
+  offered: {
+    for(sessionId: string): ReadonlySet<string>
+    delete(sessionId: string, path: string): void
+  }
+}): V2KibitzerLifecycle {
   const sidecars = new Map<string, V2KibitzerSidecar & { state(): SidecarState }>()
   const runtimes = new Map<string, V2KibitzerWakeRuntime>()
   // Every live child session id across all sidecars, so host-wide seams (prompt binding,
@@ -203,7 +201,13 @@ function createSidecar(
   const deadlineMs = options.wakeDeadlineMs ?? KIBITZER_WAKE_DEADLINE_MS
   const maxTotalMs = options.sidecarMaxTotalMs ?? KIBITZER_WAKE_MAX_TOTAL_MS
   const startedAt = now()
-  const state: SidecarState = { state: "idle", generation: 0, consecutiveFailures: 0, backoffUntil: 0, emptyResponses: 0 }
+  const state: SidecarState = {
+    state: "idle",
+    generation: 0,
+    consecutiveFailures: 0,
+    backoffUntil: 0,
+    emptyResponses: 0,
+  }
 
   const sidecar: V2KibitzerSidecar & { state(): SidecarState } = {
     sessionId: parentSessionId,
@@ -270,9 +274,10 @@ function createSidecar(
       }
       runtimes.set(childId, runtime)
 
-      const envelope = state.generation === 1 || state.emptyResponses > 0
-        ? renderKibitzerSeedPrompt(envelopeInput)
-        : renderKibitzerWakePrompt(envelopeInput)
+      const envelope =
+        state.generation === 1 || state.emptyResponses > 0
+          ? renderKibitzerSeedPrompt(envelopeInput)
+          : renderKibitzerWakePrompt(envelopeInput)
       await deps.session.prompt({ sessionID: childId, text: envelope })
 
       const settled = await Promise.race([
@@ -294,15 +299,21 @@ function createSidecar(
         // model call is not an "empty" judge verdict — surface it as a failed wake so the
         // record carries the cause and the provider's retry hint drives the backoff.
         const message = reply.error.message
-        await fail(
-          UPSTREAM_FAILURE_PATTERN.test(message) ? "child_failed_upstream" : "child_failed",
-          input,
-          { reason: message, retryAfterMs: reply.error.retryAfterMs, wakeStart },
-        )
+        await fail(UPSTREAM_FAILURE_PATTERN.test(message) ? "child_failed_upstream" : "child_failed", input, {
+          reason: message,
+          retryAfterMs: reply.error.retryAfterMs,
+          wakeStart,
+        })
         return
       }
       if (reply.text !== undefined && reply.text.trim().length > 0) {
-        await recordOutcome({ sessionId: parentSessionId, status: "silence", nudges: [], candidateCount: input.candidates.length, durationMs: now() - wakeStart })
+        await recordOutcome({
+          sessionId: parentSessionId,
+          status: "silence",
+          nudges: [],
+          candidateCount: input.candidates.length,
+          durationMs: now() - wakeStart,
+        })
         state.consecutiveFailures = 0
         state.state = "idle"
         return
@@ -340,11 +351,7 @@ function createSidecar(
     return session.id
   }
 
-  async function settleByInterrupt(
-    childId: string,
-    input: V2KibitzerOfferInput,
-    wakeStart: number,
-  ): Promise<void> {
+  async function settleByInterrupt(childId: string, input: V2KibitzerOfferInput, wakeStart: number): Promise<void> {
     try {
       await deps.session.interrupt({ sessionID: childId })
     } catch {
@@ -365,7 +372,13 @@ function createSidecar(
     state.childId = undefined
     state.emptyResponses = 0
     state.state = "idle"
-    await recordOutcome({ sessionId: parentSessionId, status: "deadline", nudges: runtime?.accepted ?? [], candidateCount: input.candidates.length, durationMs: now() - wakeStart })
+    await recordOutcome({
+      sessionId: parentSessionId,
+      status: "deadline",
+      nudges: runtime?.accepted ?? [],
+      candidateCount: input.candidates.length,
+      durationMs: now() - wakeStart,
+    })
   }
 
   async function deliver(
@@ -383,7 +396,10 @@ function createSidecar(
       maxItems: input.maxItems,
     })
     if (validated.length > 0) {
-      deps.deliveries.ledger.markSurfaced(parentSessionId, validated.map((nudge) => ({ path: nudge.path, hash: "kibitzer-gate" })))
+      deps.deliveries.ledger.markSurfaced(
+        parentSessionId,
+        validated.map((nudge) => ({ path: nudge.path, hash: "kibitzer-gate" })),
+      )
       await deps.deliveries.pending.write(parentSessionId, validated)
     }
     try {
@@ -430,9 +446,10 @@ function createSidecar(
     // A provider that reported a retry delay (rate limit) says exactly when retrying is sane;
     // the jittered short backoff otherwise would hammer a quota that is already exhausted.
     const retryAfterMs = detail?.retryAfterMs
-    const delay = retryAfterMs !== undefined && Number.isFinite(retryAfterMs)
-      ? Math.min(Math.max(retryAfterMs, 1_000), 24 * 60 * 60 * 1_000)
-      : backoffDelayMs(state.consecutiveFailures, random)
+    const delay =
+      retryAfterMs !== undefined && Number.isFinite(retryAfterMs)
+        ? Math.min(Math.max(retryAfterMs, 1_000), 24 * 60 * 60 * 1_000)
+        : backoffDelayMs(state.consecutiveFailures, random)
     state.backoffUntil = now() + delay
     state.state = "backoff"
     await recordOutcome({
@@ -443,7 +460,9 @@ function createSidecar(
       candidateCount: input.candidates.length,
       durationMs: detail?.wakeStart === undefined ? 0 : now() - detail.wakeStart,
       ...(detail?.reason === undefined ? {} : { reason: boundedReason(detail.reason) }),
-      ...(retryAfterMs === undefined || !Number.isFinite(retryAfterMs) ? {} : { retryAfterMs: Math.trunc(retryAfterMs) }),
+      ...(retryAfterMs === undefined || !Number.isFinite(retryAfterMs)
+        ? {}
+        : { retryAfterMs: Math.trunc(retryAfterMs) }),
     })
   }
 
@@ -460,7 +479,12 @@ function createSidecar(
     // assistant message (schema Assistant.finish / Assistant.error); that is a failed wake,
     // not an empty judge verdict.
     if (assistant.finish === "error" && assistant.error?.message !== undefined) {
-      return { error: { message: assistant.error.message, ...(assistant.error.retryAfterMs === undefined ? {} : { retryAfterMs: assistant.error.retryAfterMs }) } }
+      return {
+        error: {
+          message: assistant.error.message,
+          ...(assistant.error.retryAfterMs === undefined ? {} : { retryAfterMs: assistant.error.retryAfterMs }),
+        },
+      }
     }
     return { text: textOfAssistant(assistant) }
   }
@@ -494,7 +518,10 @@ function createSidecar(
     try {
       const dir = join(deps.deliveries.sidecarsDirectory, "..", "debug")
       mkdirSync(dir, { recursive: true })
-      appendFileSync(join(dir, `${sanitize(parentSessionId)}.ndjson`), `${JSON.stringify({ kind: "sidecar", ...outcome })}\n`)
+      appendFileSync(
+        join(dir, `${sanitize(parentSessionId)}.ndjson`),
+        `${JSON.stringify({ kind: "sidecar", ...outcome })}\n`,
+      )
     } catch {
       // Best-effort debug tap.
     }
@@ -503,8 +530,10 @@ function createSidecar(
 
 function sidecarEvents(batch: KibitzerEventBatch): KibitzerSidecarEvent[] {
   return batch.events.map((event) => {
-    if (event.kind === "tool_call") return { cursor: event.cursor, kind: event.kind, tool: event.tool, args: event.body }
-    if (event.kind === "tool_result") return { cursor: event.cursor, kind: event.kind, tool: event.tool, resultHead: event.body }
+    if (event.kind === "tool_call")
+      return { cursor: event.cursor, kind: event.kind, tool: event.tool, args: event.body }
+    if (event.kind === "tool_result")
+      return { cursor: event.cursor, kind: event.kind, tool: event.tool, resultHead: event.body }
     return { cursor: event.cursor, kind: event.kind, text: event.body }
   })
 }
@@ -560,5 +589,8 @@ function sanitize(sessionId: string): string {
 
 /** Bound a provider error message for the wake record: control chars stripped, capped. */
 function boundedReason(reason: string): string {
-  return reason.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300)
+  return reason
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .trim()
+    .slice(0, 300)
 }

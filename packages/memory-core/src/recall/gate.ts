@@ -146,6 +146,7 @@ export function validateNudges(nudges: readonly RecallNudge[], options: Validate
  */
 export class PendingNudges {
   private readonly dir: string
+  private tmpSeq = 0
 
   constructor(dir: string) {
     this.dir = dir
@@ -163,33 +164,56 @@ export class PendingNudges {
       writtenAt: new Date().toISOString(),
       nudges: nudges.map(({ path, hint, source }) => ({ path, hint, ...(source === undefined ? {} : { source }) })),
     }
-    const temporary = `${target}.tmp-${process.pid}`
+    const temporary = `${target}.tmp-${process.pid}-${++this.tmpSeq}`
     await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
     await rename(temporary, target)
   }
 
   /**
-   * Consume the session's pending nudges. The embedded sessionId must match:
-   * a mismatch means a sanitized-filename collision, so the file is left for its
-   * real owner. An expired payload is dropped and deleted.
+   * Consume the session's pending nudges. Claiming via rename makes take() atomic across
+   * concurrent callers (e.g. parallel tool_result hooks) so at most one caller consumes a
+   * given pending payload. The embedded sessionId must match: a mismatch means a
+   * sanitized-filename collision, so the file is restored for its real owner. An expired
+   * payload is dropped and deleted.
    */
   async take(sessionId: string): Promise<RecallNudge[]> {
     const target = this.sessionFilePath(sessionId)
+    const claim = `${target}.tmp-take-${process.pid}-${++this.tmpSeq}`
+    try {
+      await rename(target, claim)
+    } catch {
+      return []
+    }
+
     let raw: string
     try {
-      raw = await readFile(target, "utf8")
+      raw = await readFile(claim, "utf8")
     } catch {
+      await removeQuietly(claim)
       return []
     }
 
     const payload = parsePendingFile(raw)
     if (payload === undefined) {
-      await removeQuietly(target)
+      await removeQuietly(claim)
       return []
     }
-    if (payload.sessionId !== sessionId) return []
+    if (payload.sessionId !== sessionId) {
+      try {
+        await stat(target)
+        // Real owner already wrote a fresher file while we inspected; drop our stale claim.
+        await removeQuietly(claim)
+      } catch {
+        try {
+          await rename(claim, target)
+        } catch {
+          await removeQuietly(claim)
+        }
+      }
+      return []
+    }
 
-    await removeQuietly(target)
+    await removeQuietly(claim)
     const writtenAt = Date.parse(payload.writtenAt)
     if (!Number.isFinite(writtenAt) || Date.now() - writtenAt > PENDING_TTL_MS) return []
     return payload.nudges.map((nudge) => ({ ...nudge }))

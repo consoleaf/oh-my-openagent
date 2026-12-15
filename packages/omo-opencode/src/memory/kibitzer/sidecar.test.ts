@@ -109,7 +109,9 @@ function fixture(behavior: { assistantText?: string; wakeDeadlineMs?: number } =
   const tools = createKibitzerSidecarTools({
     workspaceRoot: root,
     memory: {
-      repo: { lsTreeBlobs: async () => [] } as unknown as Parameters<typeof createKibitzerSidecarTools>[0]["memory"]["repo"],
+      repo: { lsTreeBlobs: async () => [] } as unknown as Parameters<
+        typeof createKibitzerSidecarTools
+      >[0]["memory"]["repo"],
       corpusCache: new RecallCorpusCache(),
     },
     runtimeFor: (sessionID) => lifecycle.runtimeFor(sessionID),
@@ -123,7 +125,12 @@ function fixture(behavior: { assistantText?: string; wakeDeadlineMs?: number } =
     offeredStore,
     lifecycle,
     nudge: tools[4] as unknown as SidecarFixture["nudge"],
-    offer(stream, candidates = [{ path: "notes/tidepool.md", description: "the tidepool note", excerpt: "the tidepool note", score: 1 }]) {
+    offer(
+      stream,
+      candidates = [
+        { path: "notes/tidepool.md", description: "the tidepool note", excerpt: "the tidepool note", score: 1 },
+      ],
+    ) {
       return lifecycle.offer({
         sessionId: "ses_parent",
         candidates,
@@ -205,7 +212,8 @@ describe("V2 kibitzer sidecar lifecycle", () => {
     const second = f.offer(streamWithPrompt("second probe"))
     await until(() => methodsOf(f.fake).filter((m) => m === "prompt").length === 2, "second prompt")
     const secondPrompt = f.fake.calls.find(
-      (call, index) => call.method === "prompt" && f.fake.calls.slice(0, index).filter((c) => c.method === "prompt").length === 1,
+      (call, index) =>
+        call.method === "prompt" && f.fake.calls.slice(0, index).filter((c) => c.method === "prompt").length === 1,
     )
     expect((secondPrompt?.input as { text: string }).text).toContain("kibitzer-wake")
     expect(methodsOf(f.fake).filter((m) => m === "create").length).toBe(1)

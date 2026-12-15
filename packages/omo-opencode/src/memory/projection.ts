@@ -134,7 +134,12 @@ export class MemoryProjection {
     const cached = this.blockCache.get(pin.revision)
     if (cached !== undefined) return { block: cached, pin }
     try {
-      const block = await compileMemoryBlockAtRevision(this.repo, pin.revision, { agentId: this.agentId }, pin.pinnedAtMs)
+      const block = await compileMemoryBlockAtRevision(
+        this.repo,
+        pin.revision,
+        { agentId: this.agentId },
+        pin.pinnedAtMs,
+      )
       if (block.length === 0) return undefined
       this.blockCache.set(pin.revision, block)
       return { block, pin }

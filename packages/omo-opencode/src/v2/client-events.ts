@@ -171,7 +171,12 @@ export const V1_TO_V2_EVENT: readonly V1ToV2EventEntry[] = [
   { v1: "message.updated", v2: ["session.message.content.updated"], kind: "renamed" },
   {
     v1: "message.part.updated",
-    v2: ["session.message.content.updated", "session.text.delta", "session.reasoning.delta", "session.tool.input.delta"],
+    v2: [
+      "session.message.content.updated",
+      "session.text.delta",
+      "session.reasoning.delta",
+      "session.tool.input.delta",
+    ],
     kind: "split",
   },
   {
