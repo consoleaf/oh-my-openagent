@@ -1,7 +1,15 @@
-import { readdirSync, readFileSync, statSync } from "node:fs"
-import { join, relative, resolve, sep } from "node:path"
-import { Plugin } from "@opencode/plugin"
+import { readFile } from "node:fs/promises"
+import { resolve } from "node:path"
+import type { Plugin } from "@opencode/plugin"
 import { z } from "zod"
+import {
+  createAbortError,
+  createSearchContext,
+  type SearchOptions,
+  stopReasonOf,
+  toPosixPath,
+  walkFiles,
+} from "./file-walk"
 
 /**
  * [OMC] v2 tools & hooks port (task 10).
@@ -43,7 +51,7 @@ const globInputSchema = z.object({
     .optional()
     .describe(
       "The directory to search in. If not specified, the current working directory will be used. " +
-        "IMPORTANT: Omit this field to use the default directory. DO NOT enter \"undefined\" or \"null\" - " +
+        'IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - ' +
         "simply omit it for the default behavior. Must be a valid directory path if provided.",
     ),
 })
@@ -52,24 +60,15 @@ type GlobInput = z.infer<typeof globInputSchema>
 
 const grepInputSchema = z.object({
   pattern: z.string().describe("The regex pattern to search for in file contents"),
-  include: z
-    .string()
-    .optional()
-    .describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
-  path: z
-    .string()
-    .optional()
-    .describe("The directory to search in. Defaults to the current working directory."),
+  include: z.string().optional().describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
+  path: z.string().optional().describe("The directory to search in. Defaults to the current working directory."),
   output_mode: z
     .enum(["content", "files_with_matches", "count"])
     .optional()
     .describe(
       'Output mode: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts per file.',
     ),
-  head_limit: z
-    .number()
-    .optional()
-    .describe("Limit output to first N entries. 0 or omitted means no limit."),
+  head_limit: z.number().optional().describe("Limit output to first N entries. 0 or omitted means no limit."),
 })
 
 type GrepInput = z.infer<typeof grepInputSchema>
@@ -79,26 +78,12 @@ type GrepInput = z.infer<typeof grepInputSchema>
 // ---------------------------------------------------------------------------
 
 const GLOB_MAX_RESULTS = 100
-const GLOB_MAX_SCANNED_FILES = 20000
 
 const GREP_MAX_OUTPUT_BYTES = 256 * 1024
 const GREP_MAX_FILE_BYTES = 2 * 1024 * 1024
+const GREP_MAX_TOTAL_READ_BYTES = 256 * 1024 * 1024
 const GREP_MAX_SCANNED_FILES = 20000
 const GREP_MAX_MATCHES = 10000
-
-const IGNORED_DIRS = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "out",
-  "build",
-  ".next",
-  ".turbo",
-  ".cache",
-  "coverage",
-  ".venv",
-  "__pycache__",
-])
 
 // ---------------------------------------------------------------------------
 // Glob matching (supports `**`, `*`, `?`, `[class]`, `{a,b}`)
@@ -162,82 +147,50 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(regex)
 }
 
-function toPosixPath(path: string): string {
-  return path.split(sep).join("/")
-}
-
-// ---------------------------------------------------------------------------
-// File walker (depth-first, bounded, skips build/dependency dirs)
-// ---------------------------------------------------------------------------
-
-interface WalkedFile {
-  readonly absolute: string
-  readonly relative: string
-  readonly mtime: number
-}
-
-function walkFiles(root: string): WalkedFile[] {
-  const files: WalkedFile[] = []
-  const stack: string[] = [root]
-  let visitedDirs = 0
-
-  while (stack.length > 0 && files.length < GLOB_MAX_SCANNED_FILES && visitedDirs < GLOB_MAX_SCANNED_FILES) {
-    const dir = stack.pop()
-    if (dir === undefined) break
-    visitedDirs += 1
-
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-
-    for (const entry of entries) {
-      if (files.length >= GLOB_MAX_SCANNED_FILES) break
-      const absolute = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) continue
-        stack.push(absolute)
-      } else if (entry.isFile()) {
-        let mtime = 0
-        try {
-          mtime = statSync(absolute).mtime.getTime()
-        } catch {
-          // unreadable file — keep mtime 0
-        }
-        files.push({
-          absolute,
-          relative: toPosixPath(relative(root, absolute)),
-          mtime,
-        })
-      }
-    }
-  }
-
-  return files
-}
-
 // ---------------------------------------------------------------------------
 // Core tool logic
 // ---------------------------------------------------------------------------
 
-async function runGlob(input: GlobInput, directory: string): Promise<string> {
+type SearchStop = "deadline" | "limit"
+
+function searchStopMessage(reason: SearchStop, timeoutMs: number): string {
+  return reason === "deadline" ? `Search timeout after ${timeoutMs}ms` : "Search stopped at the 256MB read limit"
+}
+
+function partialStopNotice(reason: SearchStop, timeoutMs: number): string {
+  return `[${searchStopMessage(reason, timeoutMs)}; partial results]`
+}
+
+async function runGlob(input: GlobInput, directory: string, options: SearchOptions = {}): Promise<string> {
   const searchPath = input.path ? resolve(directory, input.path) : directory
   const matcher = globToRegExp(input.pattern)
+  const context = createSearchContext(options)
 
-  const files = walkFiles(searchPath)
-    .filter((file) => matcher.test(file.relative) || matcher.test(toPosixPath(file.absolute)))
-    .sort((a, b) => b.mtime - a.mtime)
-    .slice(0, GLOB_MAX_RESULTS)
+  try {
+    const walked = await walkFiles(searchPath, context)
+    const reason = stopReasonOf(context)
+    if (reason === "aborted") throw createAbortError()
 
-  if (files.length === 0) return "No files found"
+    const files = walked.files
+      .filter((file) => matcher.test(file.relative) || matcher.test(toPosixPath(file.absolute)))
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, GLOB_MAX_RESULTS)
 
-  const lines: string[] = [`Found ${files.length} file(s)`, ""]
-  for (const file of files) {
-    lines.push(file.absolute)
+    if (files.length === 0) {
+      return reason === "deadline" ? `Error: ${searchStopMessage("deadline", context.timeoutMs)}` : "No files found"
+    }
+
+    const lines: string[] = [`Found ${files.length} file(s)`, ""]
+    for (const file of files) {
+      lines.push(file.absolute)
+    }
+    if (reason === "deadline") {
+      lines.push("", partialStopNotice("deadline", context.timeoutMs))
+    }
+    return lines.join("\n")
+  } finally {
+    context.dispose()
   }
-  return lines.join("\n")
 }
 
 interface GrepMatch {
@@ -246,7 +199,7 @@ interface GrepMatch {
   readonly text: string
 }
 
-async function runGrep(input: GrepInput, directory: string): Promise<string> {
+async function runGrep(input: GrepInput, directory: string, options: SearchOptions = {}): Promise<string> {
   const searchPath = input.path ? resolve(directory, input.path) : directory
   const outputMode = input.output_mode ?? "files_with_matches"
   const headLimit = input.head_limit && input.head_limit > 0 ? input.head_limit : undefined
@@ -259,102 +212,138 @@ async function runGrep(input: GrepInput, directory: string): Promise<string> {
   }
 
   const includeMatcher = input.include ? globToRegExp(input.include) : undefined
+  const matchLimit = headLimit ?? GREP_MAX_MATCHES
+  const context = createSearchContext(options)
 
-  const matches: GrepMatch[] = []
-  const perFileCount = new Map<string, number>()
-  let scannedFiles = 0
-  let outputBytes = 0
-  let truncated = false
+  try {
+    const walked = await walkFiles(searchPath, context)
+    if (stopReasonOf(context) === "aborted") throw createAbortError()
 
-  for (const file of walkFiles(searchPath)) {
-    if (scannedFiles >= GREP_MAX_SCANNED_FILES) break
-    if (includeMatcher && !includeMatcher.test(file.relative) && !includeMatcher.test(toPosixPath(file.absolute))) {
-      continue
-    }
-    scannedFiles += 1
+    const matches: GrepMatch[] = []
+    const perFileCount = new Map<string, number>()
+    let scannedFiles = 0
+    let bytesRead = 0
+    let outputBytes = 0
+    let truncated = false
+    let stopped: SearchStop | undefined
 
-    let content: string
-    try {
-      const stat = statSync(file.absolute)
-      if (stat.size > GREP_MAX_FILE_BYTES) continue
-      content = readFileSync(file.absolute, "utf8")
-    } catch {
-      continue
-    }
+    for (const file of walked.files) {
+      const reason = stopReasonOf(context)
+      if (reason === "aborted") throw createAbortError()
+      if (reason === "deadline") {
+        stopped = "deadline"
+        break
+      }
+      if (scannedFiles >= GREP_MAX_SCANNED_FILES) break
+      if (includeMatcher && !includeMatcher.test(file.relative) && !includeMatcher.test(toPosixPath(file.absolute))) {
+        continue
+      }
+      scannedFiles += 1
 
-    const lines = content.split(/\r?\n/)
-    let fileCount = 0
-    for (let index = 0; index < lines.length; index += 1) {
-      const lineText = lines[index]
-      if (regex.test(lineText)) {
-        fileCount += 1
-        if (outputMode !== "count") {
-          matches.push({ file: file.absolute, line: index + 1, text: lineText })
+      if (file.size > GREP_MAX_FILE_BYTES) continue
+      if (file.size > 0 && bytesRead + file.size > GREP_MAX_TOTAL_READ_BYTES) {
+        stopped = "limit"
+        break
+      }
+
+      let content: string
+      try {
+        const buffer = await readFile(file.absolute)
+        bytesRead += buffer.byteLength
+        if (buffer.byteLength > GREP_MAX_FILE_BYTES) continue
+        content = buffer.toString("utf8")
+      } catch {
+        continue
+      }
+
+      const lines = content.split(/\r?\n/)
+      let fileCount = 0
+      for (let index = 0; index < lines.length; index += 1) {
+        const lineText = lines[index]
+        if (regex.test(lineText)) {
+          fileCount += 1
+          if (outputMode !== "count") {
+            matches.push({ file: file.absolute, line: index + 1, text: lineText })
+            if (matches.length > matchLimit) break
+          }
         }
       }
-    }
 
-    if (fileCount > 0) {
-      perFileCount.set(file.absolute, fileCount)
-    }
-  }
-
-  if (outputMode === "count") {
-    const entries = [...perFileCount.entries()].sort((a, b) => b[1] - a[1])
-    const limited = headLimit ? entries.slice(0, headLimit) : entries
-    if (limited.length === 0) return "No matches found"
-    const total = limited.reduce((sum, [, count]) => sum + count, 0)
-    const out = [`Found ${total} match(es) in ${limited.length} file(s):`, ""]
-    for (const [file, count] of limited) {
-      out.push(`  ${String(count).padStart(6)}: ${file}`)
-    }
-    return out.join("\n")
-  }
-
-  const limited = headLimit ? matches.slice(0, headLimit) : matches.slice(0, GREP_MAX_MATCHES)
-  if (matches.length > limited.length) truncated = true
-
-  if (limited.length === 0) return "No matches found"
-
-  const isFilesOnlyMode = outputMode === "files_with_matches"
-  const byFile = new Map<string, GrepMatch[]>()
-  for (const match of limited) {
-    const existing = byFile.get(match.file) ?? []
-    existing.push(match)
-    byFile.set(match.file, existing)
-  }
-
-  const header = `Found ${limited.length} match(es) in ${byFile.size} file(s)`
-  const chunks: string[] = [header]
-  if (truncated) chunks.push("[Output truncated due to size limit]")
-  chunks.push("")
-
-  for (const [file, fileMatches] of byFile) {
-    const line = file
-    if (outputBytes + line.length > GREP_MAX_OUTPUT_BYTES) {
-      truncated = true
-      break
-    }
-    outputBytes += line.length
-    chunks.push(line)
-    if (!isFilesOnlyMode) {
-      for (const match of fileMatches) {
-        const trimmed = match.text.trim()
-        if (match.line === 0 && trimmed === "") continue
-        const entry = `  ${match.line}: ${trimmed}`
-        if (outputBytes + entry.length > GREP_MAX_OUTPUT_BYTES) {
-          truncated = true
-          break
-        }
-        outputBytes += entry.length
-        chunks.push(entry)
+      if (fileCount > 0) {
+        perFileCount.set(file.absolute, fileCount)
       }
+      if (matches.length > matchLimit) break
     }
+
+    if (stopped === undefined && matches.length <= matchLimit && stopReasonOf(context) === "deadline") {
+      stopped = "deadline"
+    }
+
+    if (outputMode === "count") {
+      const entries = [...perFileCount.entries()].sort((a, b) => b[1] - a[1])
+      const limited = headLimit ? entries.slice(0, headLimit) : entries
+      if (limited.length === 0) {
+        return stopped === undefined ? "No matches found" : `Error: ${searchStopMessage(stopped, context.timeoutMs)}`
+      }
+      const total = limited.reduce((sum, [, count]) => sum + count, 0)
+      const out = [`Found ${total} match(es) in ${limited.length} file(s):`, ""]
+      for (const [file, count] of limited) {
+        out.push(`  ${String(count).padStart(6)}: ${file}`)
+      }
+      if (stopped !== undefined) out.push("", partialStopNotice(stopped, context.timeoutMs))
+      return out.join("\n")
+    }
+
+    const limited = headLimit ? matches.slice(0, headLimit) : matches.slice(0, GREP_MAX_MATCHES)
+    if (matches.length > limited.length || stopped !== undefined) truncated = true
+
+    if (limited.length === 0) {
+      return stopped === undefined ? "No matches found" : `Error: ${searchStopMessage(stopped, context.timeoutMs)}`
+    }
+
+    const isFilesOnlyMode = outputMode === "files_with_matches"
+    const byFile = new Map<string, GrepMatch[]>()
+    for (const match of limited) {
+      const existing = byFile.get(match.file) ?? []
+      existing.push(match)
+      byFile.set(match.file, existing)
+    }
+
+    const header = `Found ${limited.length} match(es) in ${byFile.size} file(s)`
+    const chunks: string[] = [header]
+    if (truncated) chunks.push("[Output truncated due to size limit]")
     chunks.push("")
-  }
 
-  if (truncated) chunks.push("[Output truncated due to size limit]")
-  return chunks.join("\n")
+    for (const [file, fileMatches] of byFile) {
+      const line = file
+      if (outputBytes + line.length > GREP_MAX_OUTPUT_BYTES) {
+        truncated = true
+        break
+      }
+      outputBytes += line.length
+      chunks.push(line)
+      if (!isFilesOnlyMode) {
+        for (const match of fileMatches) {
+          const trimmed = match.text.trim()
+          if (match.line === 0 && trimmed === "") continue
+          const entry = `  ${match.line}: ${trimmed}`
+          if (outputBytes + entry.length > GREP_MAX_OUTPUT_BYTES) {
+            truncated = true
+            break
+          }
+          outputBytes += entry.length
+          chunks.push(entry)
+        }
+      }
+      chunks.push("")
+    }
+
+    if (truncated) chunks.push("[Output truncated due to size limit]")
+    if (stopped !== undefined) chunks.push(partialStopNotice(stopped, context.timeoutMs))
+    return chunks.join("\n")
+  } finally {
+    context.dispose()
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,20 +371,20 @@ function recordActivity(kind: string, detail: string): void {
 export async function registerToolsAndHooks(ctx: PluginContext): Promise<() => Promise<void>> {
   const directory = ctx.location.directory
 
-  const runners: Record<string, (input: Record<string, unknown>) => Promise<string>> = {
-    glob: (input) => {
+  const runners: Record<string, (input: Record<string, unknown>, options?: SearchOptions) => Promise<string>> = {
+    glob: (input, options) => {
       const parsed = globInputSchema.safeParse(input)
       if (!parsed.success) {
         return Promise.reject(new Error(`invalid glob input: ${parsed.error.message}`))
       }
-      return runGlob(parsed.data, directory)
+      return runGlob(parsed.data, directory, options)
     },
-    grep: (input) => {
+    grep: (input, options) => {
       const parsed = grepInputSchema.safeParse(input)
       if (!parsed.success) {
         return Promise.reject(new Error(`invalid grep input: ${parsed.error.message}`))
       }
-      return runGrep(parsed.data, directory)
+      return runGrep(parsed.data, directory, options)
     },
   }
 
@@ -404,24 +393,28 @@ export async function registerToolsAndHooks(ctx: PluginContext): Promise<() => P
     editor.add({
       name: "glob",
       description:
-        "Fast file pattern matching tool with safety limits (60s timeout, 100 file limit). " +
+        "Fast file pattern matching tool with safety limits (60s timeout, 100 file limit, respects .gitignore). " +
         'Supports glob patterns like "**/*.js" or "src/**/*.ts". ' +
         "Returns matching file paths sorted by modification time. " +
         "Use this tool when you need to find files by name patterns.",
       input: globInputSchema,
-      execute: async (input: GlobInput) => ({ content: await runGlob(input, directory) }),
+      execute: async (input: GlobInput, context: { readonly signal?: AbortSignal }) => ({
+        content: await runGlob(input, directory, { signal: context?.signal }),
+      }),
     })
 
     editor.add({
       name: "grep",
       description:
-        "Fast content search tool with safety limits (60s timeout, 256KB output). " +
+        "Fast content search tool with safety limits (60s timeout, 256MB read limit, 256KB output, respects .gitignore). " +
         "Searches file contents using regular expressions. " +
         'Supports full regex syntax (eg. "log.*Error", "function\\s+\\w+", etc.). ' +
         'Filter files by pattern with the include parameter (eg. "*.js", "*.{ts,tsx}"). ' +
         'Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts per file.',
       input: grepInputSchema,
-      execute: async (input: GrepInput) => ({ content: await runGrep(input, directory) }),
+      execute: async (input: GrepInput, context: { readonly signal?: AbortSignal }) => ({
+        content: await runGrep(input, directory, { signal: context?.signal }),
+      }),
     })
   })
 
@@ -481,13 +474,13 @@ export async function registerToolsAndHooks(ctx: PluginContext): Promise<() => P
         const registered = await ctx.tool.list()
         return { tools: registered.map((tool) => tool.id) }
       },
-      invoke: async (input) => {
+      invoke: async (input, context) => {
         const runner = runners[input.tool]
         if (!runner) {
           return { ok: false, error: `unknown tool: ${input.tool} (available: ${Object.keys(runners).join(", ")})` }
         }
         try {
-          const content = await runner(input.input)
+          const content = await runner(input.input, { signal: context?.signal })
           return { ok: true, content }
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : String(error) }
