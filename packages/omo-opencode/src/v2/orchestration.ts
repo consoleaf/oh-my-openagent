@@ -34,6 +34,8 @@
 import { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 import type { OpenCodeClient, OpenCodeEvent, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
+import { buildBackgroundTaskNotificationText } from "../features/background-agent/background-task-notification-template"
+import { formatDuration } from "../tools/background-task/time-format"
 import { createClientFromEndpoint, discoverService, subscribeEvents } from "./client"
 
 type PluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
@@ -356,8 +358,11 @@ interface CancelResult {
 }
 
 /**
- * Cancels a single background task. Interrupts the child session when it is
- * running, then records the task as `cancelled` (parity: V1 `cancelTask`).
+ * Cancels a single background task, interrupting the child session when it is
+ * running (parity: V1 `cancelTask`). The task is recorded as `cancelled`
+ * before the interrupt is awaited, so the event loop ignores the child's own
+ * `session.execution.interrupted` frame instead of telling the parent a task
+ * failed when the parent asked for the cancel.
  */
 async function cancelBackgroundTask(client: OpenCodeClient, taskId: string): Promise<string> {
   const task = getRegisteredBackgroundTask(taskId)
@@ -368,7 +373,9 @@ Only running or pending tasks can be cancelled.`
   }
 
   const originalStatus = task.status
-  if (task.status === "running" && task.sessionId) {
+  task.status = "cancelled"
+  task.completedAt = Date.now()
+  if (originalStatus === "running" && task.sessionId) {
     try {
       await client.session.interrupt({ sessionID: task.sessionId })
     } catch (error) {
@@ -376,8 +383,6 @@ Only running or pending tasks can be cancelled.`
     }
   }
 
-  task.status = "cancelled"
-  task.completedAt = Date.now()
   recordActivity("task-cancelled", taskId)
   archiveBackgroundTask(task)
 
@@ -407,16 +412,17 @@ async function cancelAllBackgroundTasks(client: OpenCodeClient, parentSessionId:
 
   const cancelled: CancelResult[] = []
   for (const task of cancellable) {
-    if (task.status === "running" && task.sessionId) {
+    // Cancelled before the interrupt await for the same reason as `cancelBackgroundTask`.
+    const originalStatus = task.status
+    task.status = "cancelled"
+    task.completedAt = Date.now()
+    if (originalStatus === "running" && task.sessionId) {
       try {
         await client.session.interrupt({ sessionID: task.sessionId })
       } catch (error) {
         recordActivity("cancel-interrupt-error", `${task.id}:${String(error)}`)
       }
     }
-    const originalStatus = task.status
-    task.status = "cancelled"
-    task.completedAt = Date.now()
     archiveBackgroundTask(task)
     cancelled.push({
       id: task.id,
@@ -491,11 +497,47 @@ interface EventLoopHandle {
   readonly stop: () => void
 }
 
+async function notifyParentTaskFinished(client: OpenCodeClient, task: BackgroundTask): Promise<void> {
+  if (task.parentSessionId === "") return
+  const remainingCount = listDescendantTasks(task.parentSessionId).filter(
+    (entry) => entry.status === "running" || entry.status === "pending",
+  ).length
+  const allComplete = remainingCount === 0
+  const statusText =
+    task.status === "completed"
+      ? "COMPLETED"
+      : task.status === "interrupt"
+        ? "INTERRUPTED"
+        : task.status === "error"
+          ? "ERROR"
+          : "CANCELLED"
+  const completedAt = task.completedAt ?? Date.now()
+  const duration = formatDuration(new Date(task.startedAt ?? completedAt), new Date(completedAt))
+  try {
+    await client.session.synthetic({
+      sessionID: task.parentSessionId,
+      text: buildBackgroundTaskNotificationText({
+        task,
+        duration,
+        statusText,
+        allComplete,
+        remainingCount,
+        completedTasks: allComplete ? [task] : [],
+      }),
+      description: "omo background task notification",
+      delivery: "queue",
+    })
+    recordActivity("task-notified", `${task.id}:${task.parentSessionId}`)
+  } catch (error) {
+    recordActivity("task-notify-error", `${task.id}:${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 function startEventLoop(client: OpenCodeClient): EventLoopHandle {
   const controller = new AbortController()
   let stopped = false
 
-  const handleEvent = (event: OpenCodeEvent): void => {
+  const handleEvent = async (event: OpenCodeEvent): Promise<void> => {
     switch (event.type) {
       case "session.execution.succeeded": {
         const sessionId = extractSessionIdFromEvent(event)
@@ -505,6 +547,7 @@ function startEventLoop(client: OpenCodeClient): EventLoopHandle {
           task.completedAt = Date.now()
           recordActivity("task-completed", task.id)
           archiveBackgroundTask(task)
+          await notifyParentTaskFinished(client, task)
         }
         return
       }
@@ -516,6 +559,7 @@ function startEventLoop(client: OpenCodeClient): EventLoopHandle {
           task.completedAt = Date.now()
           recordActivity("task-failed", task.id)
           archiveBackgroundTask(task)
+          await notifyParentTaskFinished(client, task)
         }
         return
       }
@@ -527,6 +571,7 @@ function startEventLoop(client: OpenCodeClient): EventLoopHandle {
           task.completedAt = Date.now()
           recordActivity("task-interrupted", task.id)
           archiveBackgroundTask(task)
+          await notifyParentTaskFinished(client, task)
         }
         return
       }
@@ -539,7 +584,7 @@ function startEventLoop(client: OpenCodeClient): EventLoopHandle {
     try {
       for await (const event of subscribeEvents(client, { signal: controller.signal })) {
         if (stopped) break
-        handleEvent(event)
+        await handleEvent(event)
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -610,14 +655,22 @@ const BACKGROUND_CANCEL_DESCRIPTION = `Cancel running background task(s). Use al
 // Registration
 // ---------------------------------------------------------------------------
 
-export async function registerOrchestration(ctx: PluginContext): Promise<() => Promise<void>> {
+export type RegisterOrchestrationOptions = {
+  /** Pre-connected client override for isolated harnesses and unit tests. */
+  readonly client?: OpenCodeClient
+}
+
+export async function registerOrchestration(
+  ctx: PluginContext,
+  options: RegisterOrchestrationOptions = {},
+): Promise<() => Promise<void>> {
   const directory = ctx.location.directory
 
   // Resolve the hosting server's client via service discovery (task-11
   // `discoverService`/`createClientFromEndpoint`). Falls back to undefined when
   // no discoverable server; tools then fail closed with a clear message.
-  const endpoint = await discoverService()
-  const client = endpoint ? createClientFromEndpoint(endpoint) : undefined
+  const endpoint = options.client ? undefined : await discoverService()
+  const client = options.client ?? (endpoint ? createClientFromEndpoint(endpoint) : undefined)
   const eventLoop = client ? startEventLoop(client) : undefined
 
   if (client) {
@@ -632,7 +685,7 @@ export async function registerOrchestration(ctx: PluginContext): Promise<() => P
       name: "background_task",
       description: BACKGROUND_TASK_DESCRIPTION,
       input: backgroundTaskInputSchema,
-      execute: async (input) => {
+      execute: async (input, context) => {
         if (!client) return { content: "[ERROR] no discoverable opencode client" }
         if (!input.agent || input.agent.trim() === "") {
           return { content: "[ERROR] Agent parameter is required." }
@@ -643,7 +696,7 @@ export async function registerOrchestration(ctx: PluginContext): Promise<() => P
             description: input.description,
             prompt: input.prompt,
             agent: input.agent.trim(),
-            parentSessionId: "", // tool context has no session id in the V2 execute contract
+            parentSessionId: context.sessionID,
           },
           directory,
         )
@@ -665,10 +718,10 @@ export async function registerOrchestration(ctx: PluginContext): Promise<() => P
       name: "background_cancel",
       description: BACKGROUND_CANCEL_DESCRIPTION,
       input: backgroundCancelInputSchema,
-      execute: async (input) => {
+      execute: async (input, context) => {
         if (!client) return { content: "[ERROR] no discoverable opencode client" }
         if (input.all === true) {
-          return { content: await cancelAllBackgroundTasks(client, "") }
+          return { content: await cancelAllBackgroundTasks(client, context.sessionID) }
         }
         const taskId = input.taskId
         if (!taskId) {
