@@ -142,6 +142,11 @@ export function createV2KibitzerLifecycle(
       for(sessionId: string): ReadonlySet<string>
       delete(sessionId: string, path: string): void
     }
+    /**
+     * Charges a main session's accepted-nudge cooldown, once per wake that delivered a nudge.
+     * Keyed by session: the budget is per main session, never one pool for every session in the host.
+     */
+    cooldown: { charge(sessionId: string): void }
   },
 ): V2KibitzerLifecycle {
   const sidecars = new Map<string, V2KibitzerSidecar & { state(): SidecarState }>()
@@ -191,6 +196,7 @@ function createSidecar(
     deliveries: V2KibitzerDeliveries
     options: V2KibitzerSidecarOptions
     offered: { for(sessionId: string): ReadonlySet<string>; delete(sessionId: string, path: string): void }
+    cooldown: { charge(sessionId: string): void }
   },
   runtimes: Map<string, V2KibitzerWakeRuntime>,
   childSessions: Set<string>,
@@ -208,13 +214,16 @@ function createSidecar(
   const sidecar: V2KibitzerSidecar & { state(): SidecarState } = {
     sessionId: parentSessionId,
     async offer(input) {
-      if (state.state === "disposed") return
+      // The early returns below run no wake, so nothing judges their candidates: hand them back to
+      // the offered pool, or the collector would never offer them to a wake again. That includes a
+      // sidecar the plugin already shut down while this trigger was in flight.
+      if (state.state === "disposed") return unoffer(input.candidates)
       if (state.state === "backoff") {
-        if (now() < state.backoffUntil) return
+        if (now() < state.backoffUntil) return unoffer(input.candidates)
         state.state = "idle"
       }
-      if (state.state === "turn_running") return
-      if (now() - startedAt > maxTotalMs) return
+      if (state.state === "turn_running") return unoffer(input.candidates)
+      if (now() - startedAt > maxTotalMs) return unoffer(input.candidates)
       state.inFlight = runWake(input)
       try {
         await state.inFlight
@@ -363,6 +372,8 @@ function createSidecar(
     runtimes.delete(childId)
     childSessions.delete(childId)
     state.childId = undefined
+    // The removed child accepted nothing, so it judged none of this wake's candidates.
+    unoffer(input.candidates)
     state.emptyResponses = 0
     state.state = "idle"
     await recordOutcome({ sessionId: parentSessionId, status: "deadline", nudges: runtime?.accepted ?? [], candidateCount: input.candidates.length, durationMs: now() - wakeStart })
@@ -385,6 +396,8 @@ function createSidecar(
     if (validated.length > 0) {
       deps.deliveries.ledger.markSurfaced(parentSessionId, validated.map((nudge) => ({ path: nudge.path, hash: "kibitzer-gate" })))
       await deps.deliveries.pending.write(parentSessionId, validated)
+      // One delivering wake spends one of this session's accepted-nudge wakes; empty wakes are free.
+      deps.cooldown.charge(parentSessionId)
     }
     try {
       await deps.session.remove({ sessionID: childId })
@@ -406,6 +419,15 @@ function createSidecar(
     })
   }
 
+  /**
+   * A wake that judged nothing - it never ran, or its child was removed before accepting a nudge -
+   * returns its candidates to the offered pool so a later wake can judge them; delivered paths
+   * stay consumed through the ledger instead.
+   */
+  function unoffer(candidates: readonly RecallCandidate[]): void {
+    for (const candidate of candidates) deps.offered.delete(parentSessionId, candidate.path)
+  }
+
   async function fail(
     cause: "child_failed" | "child_failed_upstream" | "start_failed" | "empty",
     input: V2KibitzerOfferInput,
@@ -421,11 +443,8 @@ function createSidecar(
       childSessions.delete(state.childId)
       state.childId = undefined
     }
-    // A failed wake judged nothing: return its candidates to the offered pool so a later wake
-    // (after backoff) can judge them; delivered paths stay consumed through the ledger instead.
-    for (const candidate of input.candidates) {
-      deps.offered.delete(parentSessionId, candidate.path)
-    }
+    // A failed wake judged nothing: its candidates go back to the offered pool (see unoffer).
+    unoffer(input.candidates)
     state.consecutiveFailures += 1
     // A provider that reported a retry delay (rate limit) says exactly when retrying is sane;
     // the jittered short backoff otherwise would hammer a quota that is already exhausted.
