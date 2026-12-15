@@ -300,6 +300,61 @@ describe("v2 glob/grep .gitignore support", () => {
     expect(nested).toContain(join(root, "logs/plain/c.txt"))
   })
 
+  it("#given a git work tree whose ignored directory holds a tracked file #when path points into it #then glob and grep search the whole directory", async () => {
+    const root = await makeTempRoot()
+    await writeTree(root, {
+      ".gitignore": "logs/\n",
+      "logs/.gitkeep": "needle keep\n",
+      "logs/a.log": "needle a\n",
+      "top.txt": "needle top\n",
+    })
+    await gitInit(root)
+    // `git check-ignore` answers "not ignored" for a path that is in the index
+    // unless it is given `--no-index`.
+    await execFileAsync("git", ["add", "-f", "logs/.gitkeep"], { cwd: root })
+    const harness = await createHarness(root)
+
+    // Without `path` git still decides: the untracked file in the ignored
+    // directory stays excluded, while the tracked one is listed like any other.
+    const fromRoot = await harness.call("grep", { pattern: "needle" })
+    expect(fromRoot).toContain(join(root, "top.txt"))
+    expect(fromRoot).not.toContain("logs/a.log")
+
+    const grepped = await harness.call("grep", { pattern: "needle", path: "logs" })
+    expect(grepped).toContain(join(root, "logs/.gitkeep"))
+    expect(grepped).toContain(join(root, "logs/a.log"))
+    expect(grepped).not.toContain(join(root, "top.txt"))
+
+    expect(resultPaths(await harness.call("glob", { pattern: "**/*", path: "logs" })).sort()).toEqual(
+      [".gitkeep", "a.log"].map((entry) => join(root, "logs", entry)).sort(),
+    )
+  })
+
+  it("#given a git work tree whose .gitignore opens with the catch-all rule #when glob and grep run at the root #then the force-added file is still listed", async () => {
+    const root = await makeTempRoot()
+    await writeTree(root, {
+      ".gitignore": "*\n!*/\n!*.md\n",
+      "readme.md": "needle readme\n",
+      "forced.txt": "needle forced\n",
+      "secret.env": "needle secret\n",
+    })
+    await gitInit(root)
+    // Under `--no-index` `git check-ignore` reports this top level as ignored.
+    // Listing keeps the force-added file; the walk would apply `*` to it.
+    await execFileAsync("git", ["add", "-f", "forced.txt"], { cwd: root })
+    const harness = await createHarness(root)
+
+    const globbed = resultPaths(await harness.call("glob", { pattern: "**/*" }))
+    expect(globbed).toContain(join(root, "readme.md"))
+    expect(globbed).toContain(join(root, "forced.txt"))
+    expect(globbed).not.toContain(join(root, "secret.env"))
+
+    const grepped = await harness.call("grep", { pattern: "needle" })
+    expect(grepped).toContain(join(root, "readme.md"))
+    expect(grepped).toContain(join(root, "forced.txt"))
+    expect(grepped).not.toContain("secret.env")
+  })
+
   it("#given a git work tree with files named like ignored directories #when glob runs #then only real directories are pruned", async () => {
     const root = await makeTempRoot()
     await writeTree(root, { build: "x\n", "src/dist": "x\n", "out/skip.ts": "x\n" })
@@ -392,7 +447,7 @@ describe("v2 grep read budget", () => {
     const countedFiles = output.split("\n").filter((line) => /^\s+\d+: /.test(line)).length
     expect(countedFiles).toBeLessThan(132)
     expect(countedFiles).toBeGreaterThan(0)
-  }, 20_000)
+  })
 })
 
 describe("v2 glob/grep output contracts", () => {

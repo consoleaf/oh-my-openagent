@@ -9,13 +9,13 @@ import { type GitIgnoreScope, isIgnoredByGitIgnore, parseGitIgnore } from "./git
  *
  * Inside a git work tree, candidates come from `git ls-files --exclude-standard`
  * (tracked plus untracked-not-ignored) so git's own ignore semantics apply, in
- * git's sorted order. A search root that git itself ignores (an explicit `path`
- * into an ignored directory) lists nothing there, so it is served by the
- * directory walk rooted at the search path, which does not apply the parent
- * rules. Any git failure or non-git directory falls back to that same async
- * `node:fs/promises` walk, which prunes `.gitignore` rules per directory in
- * depth-first `readdir` order. Neither path follows symlinks, and both honor
- * the caller's AbortSignal and the search deadline.
+ * git's sorted order. An explicit `path` into an ignored directory would list
+ * only the files git still tracks there, so it is served by the directory walk
+ * rooted at the search path, which does not apply the parent rules. Any git
+ * failure or non-git directory falls back to that same async `node:fs/promises`
+ * walk, which prunes `.gitignore` rules per directory in depth-first `readdir`
+ * order. Neither path follows symlinks, and both honor the caller's AbortSignal
+ * and the search deadline.
  */
 
 export const DEFAULT_SEARCH_TIMEOUT_MS = 60_000
@@ -152,21 +152,25 @@ function runGit(args: readonly string[], cwd: string, context: SearchContext): P
 }
 
 /**
- * `git check-ignore -q -- .` exits 0 when git ignores `root` itself. That is the
- * only exit for which `runGit` resolves, with empty stdout.
+ * `git check-ignore -q --no-index -- .` exits 0 when git ignores `root` itself.
+ * `--no-index` keeps a file tracked inside the directory from answering for it.
+ * That is the only exit for which `runGit` resolves, with empty stdout.
  */
 async function isIgnoredRoot(root: string, context: SearchContext): Promise<boolean> {
-  return (await runGit(["check-ignore", "-q", "--", "."], root, context)) !== undefined
+  return (await runGit(["check-ignore", "-q", "--no-index", "--", "."], root, context)) !== undefined
 }
 
 async function listGitFiles(root: string, context: SearchContext): Promise<string[] | undefined> {
   if (stopReasonOf(context) !== undefined) return undefined
   try {
-    const toplevel = await runGit(["rev-parse", "--show-toplevel"], root, context)
-    if (toplevel === undefined) return undefined
-    // An ignored search root would list nothing, so an explicit `path` into it
-    // answers from the directory walk instead.
-    if (await isIgnoredRoot(root, context)) return undefined
+    // Empty only at the work-tree top level; below it, the directories between.
+    const prefix = (await runGit(["rev-parse", "--show-prefix"], root, context))?.trim()
+    if (prefix === undefined) return undefined
+    // git lists only what it tracks inside an ignored directory, so an explicit
+    // `path` into one answers from the directory walk instead. The top level is
+    // never asked: under `--no-index` a `.gitignore` that opens with `*` reports
+    // the work tree itself as ignored, and a default search relies on listing.
+    if (prefix !== "" && (await isIgnoredRoot(root, context))) return undefined
     const listed = await runGit(
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
       root,
