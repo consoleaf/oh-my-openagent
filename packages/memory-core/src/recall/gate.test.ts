@@ -126,6 +126,54 @@ describe("PendingNudges", () => {
     expect(await readdir(dir)).toEqual([])
   })
 
+  it("#given an untaken payload #when another batch is written for the session #then both batches accumulate, deduplicated by path", async () => {
+    // given: one wake accepted a nudge and a later wake accepts more before any turn takes it
+    const dir = await createPendingDir()
+    const store = new PendingNudges(dir)
+    const source = join(dir, "project", "reference", "deploy.md")
+    const alpha = { path: "@project/child-1234abcd/reference/deploy.md", hint: "Nightly deployment.", source }
+    await store.write("session-1", [alpha])
+
+    // when
+    await store.write("session-1", [
+      { path: alpha.path, hint: "Deployed every night." },
+      { path: "notes/b.md", hint: "beta" },
+    ])
+
+    // then
+    expect(await store.take("session-1")).toEqual([alpha, { path: "notes/b.md", hint: "beta" }])
+  })
+
+  it("#given a foreign, expired or malformed file #when another batch is written #then none of it carries over", async () => {
+    // given: "a:b" and "a/b" sanitize to the same filename, so the first file belongs to another session
+    const dir = await createPendingDir()
+    const store = new PendingNudges(dir)
+    const alpha = { path: "reference/a.md", hint: "alpha" }
+    const stray = { path: "reference/stray.md", hint: "stray" }
+    await store.write("a:b", [stray])
+    await writeFile(
+      join(dir, "expired.json"),
+      `${JSON.stringify({
+        version: 1,
+        sessionId: "expired",
+        writtenAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+        nudges: [stray],
+      })}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    )
+    await writeFile(join(dir, "malformed.json"), "{not json", "utf8")
+
+    // when
+    await store.write("a/b", [alpha])
+    await store.write("expired", [alpha])
+    await store.write("malformed", [alpha])
+
+    // then
+    expect(await store.take("a/b")).toEqual([alpha])
+    expect(await store.take("expired")).toEqual([alpha])
+    expect(await store.take("malformed")).toEqual([alpha])
+  })
+
   it("#given a written file #when inspected #then the self-describing payload and mode are pinned", async () => {
     // given
     const dir = await createPendingDir()

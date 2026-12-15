@@ -80,6 +80,30 @@ describe("kibitzer nudge delivery", () => {
     expect(restored).toEqual(NUDGES)
   })
 
+  test("a failed submission keeps a nudge a later wake wrote while the synthetic was in flight", async () => {
+    const pending = new PendingNudges(join(scratchRoot, "restore-merge", "pending"))
+    await pending.write("ses_restore_merge", NUDGES)
+    const laterNudge: RecallNudge = {
+      path: "notes/lighthouse-keep.md",
+      hint: "The keeper logs every ship that rounds the point.",
+    }
+    const delivery = createV2KibitzerDelivery({
+      pending,
+      // take() has already consumed the file by the time the synthetic runs, so a second wake lands here.
+      session: {
+        async synthetic(input) {
+          await pending.write(input.sessionID, [laterNudge])
+          throw new Error("session busy")
+        },
+      },
+    })
+    const delivered = await delivery.steerAfterToolResult("ses_restore_merge")
+    expect(delivered).toBe(false)
+    const restored = await pending.take("ses_restore_merge")
+    expect(restored).toHaveLength(2)
+    expect(restored).toEqual(expect.arrayContaining([...NUDGES, laterNudge]))
+  })
+
   test("onCompaction retracts the pending file", async () => {
     const calls: SyntheticCall[] = []
     const pending = new PendingNudges(join(scratchRoot, "retract", "pending"))
