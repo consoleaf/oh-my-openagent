@@ -56,10 +56,12 @@ describe("kibitzer nudge delivery", () => {
     const delivered = await delivery.drainForPrompt("ses_drain")
     expect(delivered).toBe(true)
     expect(calls.length).toBe(1)
-    expect(calls[0]!.sessionID).toBe("ses_drain")
-    expect(calls[0]!.delivery).toBe("steer")
-    expect(calls[0]!.text).toContain('<recalled-memory source="[[notes/harbor-ferry.md]]">')
-    expect(calls[0]!.text).toContain("The night ferry departs after the second lantern blink.")
+    const [call] = calls
+    if (call === undefined) throw new Error("Expected drainForPrompt to submit one synthetic message")
+    expect(call.sessionID).toBe("ses_drain")
+    expect(call.delivery).toBe("steer")
+    expect(call.text).toContain('<recalled-memory source="[[notes/harbor-ferry.md]]">')
+    expect(call.text).toContain("The night ferry departs after the second lantern blink.")
     expect(await pending.take("ses_drain")).toEqual([])
   })
 
@@ -88,5 +90,21 @@ describe("kibitzer nudge delivery", () => {
     await delivery.onCompaction("ses_retract")
     expect(await pending.take("ses_retract")).toEqual([])
     expect(calls.length).toBe(0)
+  })
+
+  test("concurrent tool-result steers submit a pending nudge only once", async () => {
+    const calls: SyntheticCall[] = []
+    const pending = new PendingNudges(join(scratchRoot, "concurrent", "pending"))
+    await pending.write("ses_parallel", NUDGES)
+    const delivery = createV2KibitzerDelivery({ pending, session: fakeSession(calls) })
+    const results = await Promise.all([
+      delivery.steerAfterToolResult("ses_parallel"),
+      delivery.steerAfterToolResult("ses_parallel"),
+      delivery.steerAfterToolResult("ses_parallel"),
+      delivery.steerAfterToolResult("ses_parallel"),
+    ])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(calls).toHaveLength(1)
+    expect(await pending.take("ses_parallel")).toEqual([])
   })
 })

@@ -36,7 +36,10 @@ describe("kibitzer event stream", () => {
 
   test("emits the newest assistant ahead of the tool_result that revealed it", () => {
     const stream = createKibitzerEventStream()
-    stream.onToolResult({ tool: "grep", id: "call_2", status: "completed", result: { content: "needle: 2" } }, assistantBranch("the answer is 42"))
+    stream.onToolResult(
+      { tool: "grep", id: "call_2", status: "completed", result: { content: "needle: 2" } },
+      assistantBranch("the answer is 42"),
+    )
     const batch = stream.peek()
     expect(batch.events.map((event) => event.kind)).toEqual(["assistant", "tool_result"])
     expect(batch.events[0].body).toBe("the answer is 42")
@@ -63,7 +66,7 @@ describe("kibitzer event stream", () => {
     expect(batch.digest?.line).toContain("5 earlier events folded")
     expect(batch.digest?.line).toMatch(/cursor \d+\.\.\d+/)
     expect(renderKibitzerEventBatch(batch)).toContain("<digest folded=")
-    expect(renderKibitzerEventBatch(batch)).toContain('<event ')
+    expect(renderKibitzerEventBatch(batch)).toContain("<event ")
   })
 
   test("drain keeps seq and lastCursor counting", () => {
@@ -81,7 +84,10 @@ describe("kibitzer event stream", () => {
 
   test("a shorter branch resets the assistant scan", () => {
     const stream = createKibitzerEventStream()
-    stream.onToolCall({ tool: "bash", id: "call_a", input: {} }, [...assistantBranch("same text"), { type: "user", text: "tail" }])
+    stream.onToolCall({ tool: "bash", id: "call_a", input: {} }, [
+      ...assistantBranch("same text"),
+      { type: "user", text: "tail" },
+    ])
     stream.drain()
     // A fork leaves a strictly shorter branch; the assistant at its new position re-qualifies.
     stream.onToolCall({ tool: "bash", id: "call_b", input: {} }, assistantBranch("same text"))
@@ -111,7 +117,17 @@ describe("kibitzer payload readers", () => {
       callId: "call_9",
       input: { pattern: "x" },
     })
-    const result = toolResultOf({ tool: "grep", id: "call_9", status: "completed", result: { content: [{ type: "file", uri: "file:///a" }, { type: "file", uri: "file:///b" }] } })
+    const result = toolResultOf({
+      tool: "grep",
+      id: "call_9",
+      status: "completed",
+      result: {
+        content: [
+          { type: "file", uri: "file:///a" },
+          { type: "file", uri: "file:///b" },
+        ],
+      },
+    })
     expect(result?.text).toBe("[2 files]")
     expect(result?.isError).toBe(false)
   })

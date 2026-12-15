@@ -71,10 +71,17 @@ export interface V2KibitzerToolExecuteContext {
 }
 
 export interface V2KibitzerAgentHost {
-  readonly agent: { transform(update: (editor: V2KibitzerAgentEditorLike) => void): Promise<V2KibitzerRegistrationHandle> }
-  readonly tool: { transform(update: (editor: V2KibitzerToolHostEditor) => void): Promise<V2KibitzerRegistrationHandle> }
+  readonly agent: {
+    transform(update: (editor: V2KibitzerAgentEditorLike) => void): Promise<V2KibitzerRegistrationHandle>
+  }
+  readonly tool: {
+    transform(update: (editor: V2KibitzerToolHostEditor) => void): Promise<V2KibitzerRegistrationHandle>
+  }
   readonly session: {
-    hook(name: "context", handler: (event: V2KibitzerContextEvent) => void | Promise<void>): Promise<V2KibitzerRegistrationHandle>
+    hook(
+      name: "context",
+      handler: (event: V2KibitzerContextEvent) => void | Promise<void>,
+    ): Promise<V2KibitzerRegistrationHandle>
   }
 }
 

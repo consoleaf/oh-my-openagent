@@ -19,7 +19,9 @@ export const kibitzerSessionEntriesInput = z.object({
     .int()
     .min(-1)
     .optional()
-    .describe("Cursor after which to list entries; 0 lists from the start, -1 (default) skips nothing, and the previous call's next_since is the right value."),
+    .describe(
+      "Cursor after which to list entries; 0 lists from the start, -1 (default) skips nothing, and the previous call's next_since is the right value.",
+    ),
 })
 
 /** Structural parent-branch message: the plugin feeds `ctx.session.context` rows through this. */
@@ -62,7 +64,9 @@ export interface KibitzerSessionEntriesToolInput {
   readonly runtimeFor: (sessionID: string) => V2KibitzerWakeRuntime | undefined
 }
 
-export function createKibitzerSessionEntriesTool(input: KibitzerSessionEntriesToolInput): V2KibitzerTool<{ since?: number }> {
+export function createKibitzerSessionEntriesTool(
+  input: KibitzerSessionEntriesToolInput,
+): V2KibitzerTool<{ since?: number }> {
   return {
     name: KIBITZER_SESSION_ENTRIES_TOOL_NAME,
     description: `List recent parent-session entries (bounded to ${input.caps.sessionEntries} entries of ${input.caps.sessionEntryChars} characters each).`,
@@ -93,9 +97,19 @@ export function sessionEntriesSince(
     if (message === undefined) continue
     const cursor = index + 1
     if (message.type === "user") {
-      entries.push({ cursor, type: "user", role: "user", text: boundedRowText(message.text ?? "", caps.sessionEntryChars) })
+      entries.push({
+        cursor,
+        type: "user",
+        role: "user",
+        text: boundedRowText(message.text ?? "", caps.sessionEntryChars),
+      })
     } else if (message.type === "assistant") {
-      entries.push({ cursor, type: "assistant", role: "assistant", text: boundedRowText(assistantText(message), caps.sessionEntryChars) })
+      entries.push({
+        cursor,
+        type: "assistant",
+        role: "assistant",
+        text: boundedRowText(assistantText(message), caps.sessionEntryChars),
+      })
     } else {
       entries.push({ cursor, type: message.type })
     }
@@ -124,9 +138,7 @@ function assistantText(message: KibitzerBranchMessageLike): string {
 
 function resultText(content: string | ReadonlyArray<{ readonly type: string; readonly text?: string }>): string {
   if (typeof content === "string") return content
-  return content
-    .map((part) => (part.type === "text" ? part.text ?? "" : ""))
-    .join("\n")
+  return content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("\n")
 }
 
 function stableJson(value: unknown): string {

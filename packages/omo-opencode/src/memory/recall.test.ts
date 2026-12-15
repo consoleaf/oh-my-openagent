@@ -135,7 +135,10 @@ describe("V2 transcript mention index", () => {
     // A longer branch keeps the older mention.
     const grown = index.excludedPaths({
       sessionId: "ses",
-      entries: [{ type: "user", text: "see notes/a.md for details" }, { type: "user", text: "more text" }],
+      entries: [
+        { type: "user", text: "see notes/a.md for details" },
+        { type: "user", text: "more text" },
+      ],
       documents,
     })
     expect(grown.has("notes/a.md")).toBe(true)

@@ -33,12 +33,7 @@
 
 import { Plugin } from "@opencode/plugin"
 import { z } from "zod"
-import type {
-  OpenCodeClient,
-  OpenCodeEvent,
-  SessionMessageAssistant,
-  SessionMessageInfo,
-} from "@opencode/client"
+import type { OpenCodeClient, OpenCodeEvent, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
 import { buildBackgroundTaskNotificationText } from "../features/background-agent/background-task-notification-template"
 import { formatDuration } from "../tools/background-task/time-format"
 import { createClientFromEndpoint, discoverService, subscribeEvents } from "./client"
@@ -50,13 +45,7 @@ type PluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
 // `tools/task/todo-sync.ts`)
 // ---------------------------------------------------------------------------
 
-export type BackgroundTaskStatus =
-  | "pending"
-  | "running"
-  | "completed"
-  | "error"
-  | "cancelled"
-  | "interrupt"
+export type BackgroundTaskStatus = "pending" | "running" | "completed" | "error" | "cancelled" | "interrupt"
 
 export interface BackgroundTask {
   readonly id: string
@@ -90,12 +79,7 @@ export interface TodoInfo {
   readonly priority?: "low" | "medium" | "high"
 }
 
-const TERMINAL_STATUSES: ReadonlySet<BackgroundTaskStatus> = new Set([
-  "completed",
-  "error",
-  "cancelled",
-  "interrupt",
-])
+const TERMINAL_STATUSES: ReadonlySet<BackgroundTaskStatus> = new Set(["completed", "error", "cancelled", "interrupt"])
 
 /** Reserved session-metadata key under which `TodoInfo[]` is persisted. */
 const TODO_METADATA_KEY = "omc.todos"
@@ -116,11 +100,11 @@ function getRegistry(): BackgroundTaskRegistry {
   const globalThisWithRegistry = globalThis as typeof globalThis & {
     [REGISTRY_GLOBAL_KEY]?: BackgroundTaskRegistry
   }
-  globalThisWithRegistry[REGISTRY_GLOBAL_KEY] ??= {
+  const registry = (globalThisWithRegistry[REGISTRY_GLOBAL_KEY] ??= {
     active: new Map<string, BackgroundTask>(),
     completed: new Map<string, BackgroundTask>(),
-  }
-  return globalThisWithRegistry[REGISTRY_GLOBAL_KEY]!
+  })
+  return registry
 }
 
 function redactTask(task: BackgroundTask): BackgroundTask {
@@ -303,10 +287,7 @@ Use the \`background_task_id\` / \`Background Task ID\` from the task launch out
  * `client.message.list` and returns the final assistant text (or the
  * status/error for terminal non-completed states).
  */
-async function collectBackgroundOutput(
-  client: OpenCodeClient,
-  taskId: string,
-): Promise<string> {
+async function collectBackgroundOutput(client: OpenCodeClient, taskId: string): Promise<string> {
   const task = getRegisteredBackgroundTask(taskId)
   if (!task) return formatTaskNotFound(taskId)
 
@@ -383,10 +364,7 @@ interface CancelResult {
  * `session.execution.interrupted` frame instead of telling the parent a task
  * failed when the parent asked for the cancel.
  */
-async function cancelBackgroundTask(
-  client: OpenCodeClient,
-  taskId: string,
-): Promise<string> {
+async function cancelBackgroundTask(client: OpenCodeClient, taskId: string): Promise<string> {
   const task = getRegisteredBackgroundTask(taskId)
   if (!task) return `[ERROR] Task not found: ${taskId}`
   if (task.status !== "running" && task.status !== "pending") {
@@ -426,9 +404,7 @@ Status: ${originalStatus}`
 
 async function cancelAllBackgroundTasks(client: OpenCodeClient, parentSessionId: string): Promise<string> {
   const tasks = listDescendantTasks(parentSessionId)
-  const cancellable = tasks.filter(
-    (task) => task.status === "running" || task.status === "pending",
-  )
+  const cancellable = tasks.filter((task) => task.status === "running" || task.status === "pending")
 
   if (cancellable.length === 0) {
     return `No running or pending background tasks to cancel.`
@@ -636,9 +612,7 @@ const backgroundTaskInputSchema = z.object({
 })
 
 const backgroundOutputInputSchema = z.object({
-  task_id: z
-    .string()
-    .describe("background task ID (`bg_...`) from launch/completion; not a session ID (`ses_...`)."),
+  task_id: z.string().describe("background task ID (`bg_...`) from launch/completion; not a session ID (`ses_...`)."),
 })
 
 const backgroundCancelInputSchema = z.object({

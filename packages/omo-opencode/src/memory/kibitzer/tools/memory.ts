@@ -6,7 +6,12 @@
 // module); documented per the packages/AGENTS.md duplication rule. V2 first cut: own corpus only
 // (project corpora are a senpi config feature), query expansion off.
 
-import { selectRecallCandidates, type GitMemoryRepo, type RecallCorpusCache, type RecallNudge } from "@oh-my-opencode/memory-core"
+import {
+  selectRecallCandidates,
+  type GitMemoryRepo,
+  type RecallCorpusCache,
+  type RecallNudge,
+} from "@oh-my-opencode/memory-core"
 import { z } from "zod"
 
 import type { KibitzerToolCaps } from "./caps"
@@ -18,7 +23,9 @@ import type { V2KibitzerWakeRuntime } from "../sidecar"
 export const KIBITZER_MEMORY_TOOL_NAME = "kibitzer_memory"
 
 export const kibitzerMemoryInput = z.object({
-  operation: z.enum(["search", "read"]).describe("search: find committed memories by query. read: return one committed memory body."),
+  operation: z
+    .enum(["search", "read"])
+    .describe("search: find committed memories by query. read: return one committed memory body."),
   query: z.string().optional().describe("Search terms (double quotes group a phrase). Required by search."),
   path: z.string().optional().describe("Memory path relative to the memory repo. Required by read."),
 })
@@ -90,10 +97,7 @@ async function search(
   return okJson({ revision: corpus.revision, results, truncated })
 }
 
-async function read(
-  path: string | undefined,
-  input: KibitzerSidecarMemoryToolInput,
-): Promise<{ content: string }> {
+async function read(path: string | undefined, input: KibitzerSidecarMemoryToolInput): Promise<{ content: string }> {
   if (path === undefined) return rejection("missing_argument", "read requires a path.")
   const normalized = normalizeMemoryPath(path)
   if (!normalized.ok) return rejection(normalized.code, normalized.message, path)

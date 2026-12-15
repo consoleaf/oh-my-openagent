@@ -19,9 +19,7 @@ describe("OMC v2 plugin contract (task 6 RED -> task 9 GREEN)", () => {
     try {
       mod = (await import(V2_ENTRY)) as { default: unknown }
     } catch (err) {
-      throw new Error(
-        `RED (expected until task 9): cannot import ${V2_ENTRY}: ${(err as Error).message}`,
-      )
+      throw new Error(`RED (expected until task 9): cannot import ${V2_ENTRY}: ${(err as Error).message}`)
     }
     const def = mod.default as { id?: string; setup?: unknown } | null
     expect(def).toBeDefined()
@@ -34,9 +32,7 @@ describe("OMC v2 plugin contract (task 6 RED -> task 9 GREEN)", () => {
     try {
       mod = (await import(V2_ENTRY)) as { default: unknown }
     } catch (err) {
-      throw new Error(
-        `RED (expected until task 9): cannot import ${V2_ENTRY}: ${(err as Error).message}`,
-      )
+      throw new Error(`RED (expected until task 9): cannot import ${V2_ENTRY}: ${(err as Error).message}`)
     }
     const def = mod.default as Record<string, unknown> | null
     expect(def?.server).toBeUndefined()

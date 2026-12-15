@@ -20,9 +20,11 @@ const KIBITZER_NUDGE_DESCRIPTION =
 
 export const kibitzerNudgeInput = z.object({
   path: z.string().describe("Memory path copied exactly from the candidates input."),
-  hint: z.string().describe(
-    "One factual sentence stating what the stored note records ('the note records that ...'), at most 200 characters, on a single line. It is reference the agent reads, so never address it or tell it what to do: no second person, no imperative, no judgment about whether to nudge, and never filler such as 'placeholder'.",
-  ),
+  hint: z
+    .string()
+    .describe(
+      "One factual sentence stating what the stored note records ('the note records that ...'), at most 200 characters, on a single line. It is reference the agent reads, so never address it or tell it what to do: no second person, no imperative, no judgment about whether to nudge, and never filler such as 'placeholder'.",
+    ),
 })
 
 export interface KibitzerSidecarNudgeInput {
@@ -40,7 +42,9 @@ class UnionPathSet extends Set<string> {
   }
 }
 
-export function createKibitzerSidecarNudgeTool(input: KibitzerSidecarNudgeInput): V2KibitzerTool<{ path: string; hint: string }> {
+export function createKibitzerSidecarNudgeTool(
+  input: KibitzerSidecarNudgeInput,
+): V2KibitzerTool<{ path: string; hint: string }> {
   return {
     name: KIBITZER_NUDGE_TOOL_NAME,
     description: KIBITZER_NUDGE_DESCRIPTION,
@@ -51,23 +55,20 @@ export function createKibitzerSidecarNudgeTool(input: KibitzerSidecarNudgeInput)
         return rejection("invalid_argument", "not a kibitzer wake session; this tool only runs inside a sidecar wake")
       }
       const candidates = new UnionPathSet([runtime.offered, runtime.searched])
-      return budgeted(
-        runtime.budget,
-        async (boundedParams: { path: string; hint: string }) => {
-          const accepted = runtime.accepted
-          const reason = rejectNudge(boundedParams, candidates, runtime.surfaced, accepted.length, runtime.maxItems)
-          if (reason !== undefined) {
-            return { content: `Nudge rejected: ${reason} Correct the call once, or end the turn.` }
-          }
-          accepted.push({ path: boundedParams.path, hint: boundedParams.hint })
-          const capped = accepted.length >= runtime.maxItems
-          return {
-            content: capped
-              ? `Nudge recorded for ${boundedParams.path}. The maxItems limit (${runtime.maxItems}) is reached; the run ends here.`
-              : `Nudge recorded for ${boundedParams.path}.`,
-          }
-        },
-      )(params, context.signal)
+      return budgeted(runtime.budget, async (boundedParams: { path: string; hint: string }) => {
+        const accepted = runtime.accepted
+        const reason = rejectNudge(boundedParams, candidates, runtime.surfaced, accepted.length, runtime.maxItems)
+        if (reason !== undefined) {
+          return { content: `Nudge rejected: ${reason} Correct the call once, or end the turn.` }
+        }
+        accepted.push({ path: boundedParams.path, hint: boundedParams.hint })
+        const capped = accepted.length >= runtime.maxItems
+        return {
+          content: capped
+            ? `Nudge recorded for ${boundedParams.path}. The maxItems limit (${runtime.maxItems}) is reached; the run ends here.`
+            : `Nudge recorded for ${boundedParams.path}.`,
+        }
+      })(params, context.signal)
     },
   }
 }

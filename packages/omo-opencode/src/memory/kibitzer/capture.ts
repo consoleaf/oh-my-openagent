@@ -41,7 +41,10 @@ export interface V2ToolHookEvent {
 
 export interface MemoryEventCaptureHost {
   readonly session: {
-    readonly hook: (name: "prompt", callback: (event: V2PromptHookEvent) => void | Promise<void>) => Promise<V2HookRegistration>
+    readonly hook: (
+      name: "prompt",
+      callback: (event: V2PromptHookEvent) => void | Promise<void>,
+    ) => Promise<V2HookRegistration>
     readonly context: (input: { sessionID: string }) => Promise<readonly unknown[]>
   }
   readonly tool: {
@@ -130,7 +133,10 @@ export async function createMemoryEventCapture(
       }
       const event = stream.peek().events.at(-1)
       if (event === undefined) return
-      appendFileSync(join(directory, `${sanitizedSessionId(sessionID)}.ndjson`), `${JSON.stringify({ sessionID, ...event })}\n`)
+      appendFileSync(
+        join(directory, `${sanitizedSessionId(sessionID)}.ndjson`),
+        `${JSON.stringify({ sessionID, ...event })}\n`,
+      )
     } catch (error: unknown) {
       options.logger?.warn("omo v2 kibitzer debug tap skipped", {
         sessionID,

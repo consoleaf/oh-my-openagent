@@ -48,10 +48,7 @@ const memoryToolInputSchema = z.object({
   new_path: z.string().optional().describe("Destination path of the memory file. Required by rename."),
   old_string: z.string().optional().describe("Exact text to replace. Required by str_replace."),
   new_string: z.string().optional().describe("Replacement text. Required by str_replace."),
-  insert_line: z
-    .number()
-    .optional()
-    .describe("1-based line number at which to insert text. Required by insert."),
+  insert_line: z.number().optional().describe("1-based line number at which to insert text. Required by insert."),
   insert_text: z.string().optional().describe("Text to insert. Required by insert."),
   description: z
     .string()
@@ -212,7 +209,10 @@ export interface V2ToolEditor {
  * operation, and commits only the affected paths. Model-supplied provenance never enters the params
  * — the zod schema strips the key and the wrapper sets the field itself from harness facts.
  */
-export async function registerMemoryTool(host: MemoryToolHost, registration: MemoryToolRegistration): Promise<Registration> {
+export async function registerMemoryTool(
+  host: MemoryToolHost,
+  registration: MemoryToolRegistration,
+): Promise<Registration> {
   return host.tool.transform((editor) => {
     editor.add({
       name: MEMORY_TOOL_NAME,

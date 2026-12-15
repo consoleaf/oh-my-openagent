@@ -58,7 +58,9 @@ function fixture(branch: readonly KibitzerBranchMessageLike[] = []): ToolsFixtur
   const tools = createKibitzerSidecarTools({
     workspaceRoot,
     memory: {
-      repo: { lsTreeBlobs: async () => [] } as unknown as Parameters<typeof createKibitzerSidecarTools>[0]["memory"]["repo"],
+      repo: { lsTreeBlobs: async () => [] } as unknown as Parameters<
+        typeof createKibitzerSidecarTools
+      >[0]["memory"]["repo"],
       corpusCache: new RecallCorpusCache(),
     },
     runtimeFor: (sessionID) => (sessionID === CHILD_SESSION ? runtime : undefined),
@@ -74,7 +76,10 @@ function parseRejection(result: { content: string }): { rejected: string; messag
 describe("kibitzer sidecar tools", () => {
   test("read returns bounded workspace file content", async () => {
     const f = fixture()
-    writeFileSync(join(f.workspaceRoot, "notes", "file.md"), "The tidepool octopus rearranges the shells quietly at dusk.")
+    writeFileSync(
+      join(f.workspaceRoot, "notes", "file.md"),
+      "The tidepool octopus rearranges the shells quietly at dusk.",
+    )
     const read = f.tools[0]
     const result = await read.execute({ path: "notes/file.md" }, { sessionID: CHILD_SESSION })
     expect(result.content).toContain("tidepool octopus")
@@ -106,7 +111,11 @@ describe("kibitzer sidecar tools", () => {
         type: "assistant",
         content: [
           { type: "text", text: "checking the notes" },
-          { type: "tool", name: "grep", state: { status: "completed", input: { pattern: "dusk" }, content: "matched 2" } },
+          {
+            type: "tool",
+            name: "grep",
+            state: { status: "completed", input: { pattern: "dusk" }, content: "matched 2" },
+          },
         ],
       },
     ]
@@ -196,13 +205,19 @@ describe("kibitzer memory tool against a committed repo", () => {
       runtimeFor: (sessionID) => (sessionID === CHILD_SESSION ? runtime : undefined),
     }).tools as unknown as ToolsTuple
     const memory = tools[3]
-    const search = await memory.execute({ operation: "search", query: "lighthouse keeper" }, { sessionID: CHILD_SESSION })
+    const search = await memory.execute(
+      { operation: "search", query: "lighthouse keeper" },
+      { sessionID: CHILD_SESSION },
+    )
     expect(search.content).toContain("notes/lighthouse.md")
     expect(runtime.searched.has("notes/lighthouse.md")).toBe(true)
     const read = await memory.execute({ operation: "read", path: "notes/lighthouse.md" }, { sessionID: CHILD_SESSION })
     expect(read.content).toContain("description: the lighthouse note")
     expect(read.content).toContain("beacon wick")
-    const uncommitted = await memory.execute({ operation: "read", path: "notes/absent.md" }, { sessionID: CHILD_SESSION })
+    const uncommitted = await memory.execute(
+      { operation: "read", path: "notes/absent.md" },
+      { sessionID: CHILD_SESSION },
+    )
     expect(parseRejection(uncommitted).rejected).toBe("not_committed")
   })
 })
